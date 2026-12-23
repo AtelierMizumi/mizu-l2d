@@ -22,6 +22,9 @@
 // R1c.2: model switching without reload (loadModel) driven by picker.js; the
 // current prefab lives in ?model= so a reload keeps it.
 let MODEL = new URLSearchParams(location.search).get('model') || 'gaoxiong_7';
+// The library skips PartOpacity curves unless told otherwise; about one local
+// motion in six has them.
+PIXI.live2d.CubismConfig.setOpacityFromMotion = true;
 const app = new PIXI.Application({
     backgroundAlpha: 0,
     resizeTo: window,
@@ -550,6 +553,27 @@ function trackMotionCameraTouch() {
     }
 }
 
+// Hands the model over from motion to motion: see engine/handover.js. The
+// defaults are read before the first update, while no motion has written yet.
+let motionHandover = null;
+
+function setupMotionHandover(m) {
+    const parts = m.internalModel.coreModel._model.parts;
+    const defaults = Float32Array.from(parts.opacities);
+    motionHandover = window.MizuEngine.createHandover({
+        resetPart(id) {
+            const i = parts.ids.indexOf(id);
+            if (i >= 0) m.internalModel.coreModel.setPartOpacityByIndex(i, defaults[i]);
+        },
+    });
+    const mm = m.internalModel.motionManager;
+    mm.on('motionStart', (group, index) => {
+        const data = mm.motionGroups[group]?.[index]?._motionData;
+        window.MizuEngine.orderCurves(data);
+        motionHandover.begin(window.MizuEngine.curvesOf(data));
+    });
+}
+
 // Motion loop policy (nagami parity): touch/main/event motions play ONCE and
 // the runtime falls back to the current idle group afterwards — many AL touch
 // motions ship Loop=true (e.g. gaoxiong_7 touch_head, 15.2 s), which would
@@ -734,6 +758,7 @@ const StateManager = {
         this.currentIdleGroup = this.baseIdleGroup;
         this.currentSequenceOffset = { x: 0, y: 0 };
         this.restoreDefaults();
+        motionHandover?.reset();
         cameraRestore = null;
         motionTouchedCamera.clear();
         if (model) {
@@ -1891,6 +1916,7 @@ function unloadCurrent() {
     engineTriggers = null;
     if (engineParams) engineParams.resetParams();
     engineParams = null;
+    motionHandover = null;
     engineLastAction = null;
     paramDragZone = null;
     // cross-model state: a motion cut by the switch must not trigger a
@@ -1955,6 +1981,7 @@ async function loadModel(prefab) {
     history.replaceState(null, '', `?model=${prefab}`);
     model = loaded;
     applyMotionLoopPolicy(model, animatorFades);
+    setupMotionHandover(model);
     currentSkins = skins;
     StateManager.init(skins);
     try {
