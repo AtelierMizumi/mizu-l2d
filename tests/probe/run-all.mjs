@@ -11,14 +11,16 @@ const RUNS = [
     { ac: 'AC-1.x/1.3 tips-off clicks (gaoxiong_7)', cmd: ['p0_tips_off.mjs', 'gaoxiong_7'] },
     { ac: 'AC-1.1 tips-off clicks (antu_2)', cmd: ['p0_tips_off.mjs', 'antu_2'] },
     { ac: 'AC-1.1 tips-off clicks (benningdun_2)', cmd: ['p0_tips_off.mjs', 'benningdun_2'] },
-    { ac: 'AC-2.1/2.2/2.4 busy gate (antu_2)', cmd: ['p0_busy.mjs', 'antu_2'] },
-    { ac: 'AC-2.1/2.2/2.4 busy gate (benningdun_2)', cmd: ['p0_busy.mjs', 'benningdun_2'] },
+    { ac: 'AC-2.1/2.2/2.4 click policy (antu_2)', cmd: ['p0_busy.mjs', 'antu_2'] },
+    { ac: 'AC-2.1/2.2/2.4 click policy (gaoxiong_7)', cmd: ['p0_busy.mjs', 'gaoxiong_7'] },
+    { ac: 'AC-2.1/2.2/2.4 click policy (benningdun_2)', cmd: ['p0_busy.mjs', 'benningdun_2'] },
     { ac: 'AC-4.1/4.2/4.3 drift+reset (wuqi_3)', cmd: ['p0_drift.mjs', 'wuqi_3', '2'] },
     { ac: 'AC-4.1 drift+reset (benningdun_2)', cmd: ['p0_drift.mjs', 'benningdun_2', '2'] },
     { ac: 'AC-4.1 drift+reset (gaoxiong_7)', cmd: ['p0_drift.mjs', 'gaoxiong_7', '2'] },
     { ac: 'AC-5.1/5.2/5.3/5.7/5.8 engine (antu_2+)', cmd: ['p1_engine.mjs', 'all'] },
     { ac: 'AC-5.4 param drags + AC-5.5 xiaqi cells', cmd: ['p1_drag.mjs', 'all'] },
     { ac: 'Review Focus 5 model switch resets engine state', cmd: ['p1_switch.mjs'] },
+    { ac: 'Part opacity curves', cmd: ['p3_opacity.mjs'] },
     { ac: 'Phase 3 pause/resume and synthetic tap control', cmd: ['p2_pause.mjs'] },
 ];
 

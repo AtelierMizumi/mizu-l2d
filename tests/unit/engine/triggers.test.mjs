@@ -33,101 +33,209 @@ function zonesFromSamples(specs) {
 }
 
 function env(zoneSpecs) {
-    const state = { nowMs: 0, playing: false, params: {} };
+    const state = { nowMs: 0, playing: false, params: {}, refuse: false };
     const fired = [];
+    const calls = []; // 'interrupt' / 'fire' in call order
+    const asked = []; // options canFire was asked with
     const ctx = {
         paramValue: (n) => (typeof n === 'string' && n in state.params) ? state.params[n] : 0,
         isMotionPlaying: () => state.playing,
-        canFire: () => true,
+        canFire: (zone, opts) => { asked.push(opts); return !state.refuse; },
         now: () => state.nowMs,
-        fire: (zone, action) => fired.push({
-            zoneId: zone.id,
-            action: action === undefined ? null : action,
-            t: state.nowMs,
-        }),
+        interrupt: () => { calls.push('interrupt'); state.playing = false; },
+        fire: (zone, action) => {
+            calls.push('fire');
+            fired.push({
+                zoneId: zone.id,
+                action: action === undefined ? null : action,
+                t: state.nowMs,
+            });
+        },
     };
     const zones = zonesFromSamples(zoneSpecs);
     const engine = createTriggerEngine({ zones, ctx });
-    return { engine, zones, fired, state };
+    return { engine, zones, fired, state, calls, asked };
 }
+
+// Zones that can only be clicked carry param "empty" in the skin data
+// (antu_2 TouchIdle1); the type-2 samples in the bank can also be dragged.
+const plain = (e) => { e.param = 'empty'; };
 
 const down = (x, y) => ({ type: 'down', x, y });
 const move = (x, y) => ({ type: 'move', x, y });
 const up = (x, y) => ({ type: 'up', x, y });
 
-test('type-2 click fires 0.1 s after the down via tick; a 700 ms slow release does not fire', () => {
-    // held past the 0.1 s fire delay — fires without waiting for the release
-    {
-        const { engine, zones, fired, state } = env([{ type: 2, sample: 0 }]); // weizhang_3 TouchDrag1
-        const z = zones.find(z => z.trigger.type === 2);
-        engine.onEvent(down(100, 100), z); // t = 0
-        state.nowMs = 50;
-        engine.tick(50);
-        assert.equal(fired.length, 0); // not due yet
-        state.nowMs = 100;
-        engine.tick(100);
-        assert.deepEqual(fired, [{ zoneId: z.id, action: 'touch_drag1', t: 100 }]);
+test('a zone with only a click fires on the press, and not again on the release', () => {
+    const { engine, zones, fired, state } = env([{ type: 2, sample: 0, patch: plain }]);
+    const z = zones.find(z => z.trigger.type === 2);
+    engine.onEvent(down(100, 100), z);
+    assert.deepEqual(fired, [{ zoneId: z.id, action: 'touch_drag1', t: 0 }]);
+    state.nowMs = 90;
+    engine.onEvent(up(100, 100), z);
+    engine.tick(100);
+    assert.equal(fired.length, 1);
+});
+
+test('every click type without a drag fires on the press', () => {
+    for (const [type, patch] of [
+        [2, plain], [6, (e) => { e.param = 'empty'; e.relations = undefined; }],
+        [9, undefined], [11, undefined], [15, plain],
+    ]) {
+        const { engine, zones, fired } = env([{ type, sample: 0, patch }]);
+        engine.onEvent(down(0, 0), zones.find(z => z.trigger.type === type));
+        assert.equal(fired.length, 1, `type ${type}`);
     }
-    // released after 0.5 s — outside the click window, the pending fire is cancelled
-    {
-        const { engine, zones, fired, state } = env([{ type: 2, sample: 0 }]);
+});
+
+test('a zone that can also be dragged fires on the release of a short, still press', () => {
+    const press = (releaseAt, dx) => {
+        const { engine, zones, fired, state } = env([{ type: 2, sample: 0 }]); // param touch_drag1
         const z = zones.find(z => z.trigger.type === 2);
-        engine.onEvent(down(100, 100), z); // t = 0
-        state.nowMs = 700;
-        engine.onEvent(up(100, 100), z); // same spot, but 700 ms > 0.5 s
-        state.nowMs = 800;
-        engine.tick(800);
-        assert.equal(fired.length, 0);
-    }
+        engine.onEvent(down(100, 100), z);
+        state.nowMs = releaseAt / 2;
+        engine.tick(state.nowMs);
+        assert.equal(fired.length, 0, 'nothing on the press');
+        engine.onEvent(move(100 + dx, 100), z);
+        state.nowMs = releaseAt;
+        engine.onEvent(up(100 + dx, 100), z);
+        return fired;
+    };
+    assert.deepEqual(press(90, 0).map(f => f.t), [90]);
+    assert.equal(press(490, 29).length, 1);
+    assert.equal(press(90, 30).length, 0, 'moved 30 units: a drag');
+    assert.equal(press(500, 0).length, 0, 'held 500 ms: not a click');
+});
+
+test('a press that went away and came back is a drag, not a click', () => {
+    const { engine, zones, fired, state } = env([{ type: 2, sample: 0 }]);
+    const z = zones.find(z => z.trigger.type === 2);
+    engine.onEvent(down(0, 0), z);
+    engine.onEvent(move(80, 0), z);
+    engine.onEvent(move(2, 0), z);
+    state.nowMs = 200;
+    engine.onEvent(up(2, 0), z);
+    assert.equal(fired.length, 0);
+});
+
+test('a zone whose relations follow the drag waits for the release too', () => {
+    const { engine, zones, fired, state } = env([{ type: 2, sample: 0, patch: (e) => { // longwu_2 TouchDrag4
+        e.param = '';
+        e.relations = [{ name: 'touch_drag4', type: 101 }];
+    } }]);
+    const z = zones.find(z => z.trigger.type === 2);
+    engine.onEvent(down(0, 0), z);
+    assert.equal(fired.length, 0);
+    state.nowMs = 90;
+    engine.onEvent(up(0, 0), z);
+    assert.equal(fired.length, 1);
+});
+
+test('a cancelled press never becomes a click', () => {
+    const { engine, zones, fired, state } = env([{ type: 2, sample: 0 }]);
+    const z = zones.find(z => z.trigger.type === 2);
+    engine.onEvent(down(0, 0), z);
+    state.nowMs = 50;
+    engine.onEvent({ type: 'cancel', x: 0, y: 0 }, z);
+    engine.onEvent(up(0, 0), z);
+    assert.equal(fired.length, 0);
 });
 
 test('re-click inside the limitTime cooldown is swallowed; after it elapses the zone fires again', () => {
-    const { engine, zones, fired, state } = env([{ type: 2, sample: 0 }]); // weizhang_3: limitTime 1 s
+    const { engine, zones, fired, state } = env([{ type: 2, sample: 0, patch: plain }]); // limitTime 1 s
     const z = zones.find(z => z.trigger.type === 2);
-    engine.onEvent(down(0, 0), z); // t = 0
-    state.nowMs = 100;
-    engine.tick(100);
-    assert.equal(fired.length, 1);
-    state.nowMs = 150;
-    engine.onEvent(up(0, 0), z);
-
-    state.nowMs = 300;
-    engine.onEvent(down(0, 0), z); // 200 ms after the fire — inside the cooldown
-    state.nowMs = 400;
-    engine.tick(400);
-    assert.equal(fired.length, 1); // swallowed
-    state.nowMs = 450;
-    engine.onEvent(up(0, 0), z);
-
-    state.nowMs = 1200;
-    engine.onEvent(down(5, 0), z); // 1100 ms after the fire — cooldown elapsed
-    state.nowMs = 1300;
-    engine.tick(1300);
-    assert.deepEqual(fired.map(f => f.t), [100, 1300]);
+    for (const t of [0, 300, 999, 1000]) {
+        state.nowMs = t;
+        engine.onEvent(down(0, 0), z);
+        engine.onEvent(up(0, 0), z);
+    }
+    assert.deepEqual(fired.map(f => f.t), [0, 1000]);
 });
 
-test('type-2 is swallowed while a motion plays; type-6 bypasses the busy gate', () => {
+test('the same zone again within 250 ms is ignored even when its limitTime is shorter', () => {
     const { engine, zones, fired, state } = env([
-        { type: 2, sample: 0 }, // weizhang_3 TouchDrag1
-        { type: 6, sample: 0 }, // feiteliedadi_4 TouchDrag40
+        { type: 2, sample: 0, patch: (e) => { plain(e); e.limitTime = 0.1; } }, // antu_2 ships 0.1 s
+        { type: 2, sample: 1, patch: (e) => { plain(e); e.limitTime = 0.1; } },
     ]);
-    const z2 = zones.find(z => z.trigger.type === 2);
-    const z6 = zones.find(z => z.trigger.type === 6);
-    state.playing = true;
-
-    engine.onEvent(down(0, 0), z2); // t = 0
-    state.nowMs = 100;
-    engine.tick(100);
+    const [a, b] = zones;
+    engine.onEvent(down(0, 0), a);
     state.nowMs = 150;
-    engine.onEvent(up(0, 0), z2);
-    assert.equal(fired.length, 0); // busy gate holds the click
+    engine.onEvent(down(0, 0), a); // a double click
+    engine.onEvent(down(9, 9), b); // another zone is not held back
+    state.nowMs = 250;
+    engine.onEvent(down(0, 0), a);
+    assert.deepEqual(fired.map(f => [f.zoneId, f.t]), [[a.id, 0], [b.id, 150], [a.id, 250]]);
+});
 
-    state.nowMs = 200;
-    engine.onEvent(down(0, 0), z6);
-    state.nowMs = 300;
-    engine.tick(300);
-    // fixture type-6 actionList entries are empty strings — fired as-is
-    assert.deepEqual(fired, [{ zoneId: z6.id, action: '', t: 300 }]);
+test('a click during a motion interrupts it once, then fires', () => {
+    const { engine, zones, calls, asked, state } = env([{ type: 2, sample: 0, patch: plain }]);
+    state.playing = true;
+    engine.onEvent(down(0, 0), zones[0]);
+    assert.deepEqual(calls, ['interrupt', 'fire']);
+    assert.deepEqual(asked, [{ interrupting: true }]); // judged as if the motion had ended
+    state.nowMs = 90;
+    engine.onEvent(up(0, 0), zones[0]);
+    engine.tick(200);
+    assert.deepEqual(calls, ['interrupt', 'fire']);
+});
+
+test('a click at rest does not interrupt anything', () => {
+    const { engine, zones, calls, asked } = env([{ type: 2, sample: 0, patch: plain }]);
+    engine.onEvent(down(0, 0), zones[0]);
+    assert.deepEqual(calls, ['fire']);
+    assert.deepEqual(asked, [{ interrupting: false }]);
+});
+
+test('a click that cannot fire leaves the running motion alone', () => {
+    const { engine, zones, calls, state } = env([
+        { type: 2, sample: 0, patch: plain },
+        { type: 9, sample: 1 }, // wuzang_3: needs touch_drag1 >= 0.2
+        { type: 2, sample: 0, patch: (e) => { plain(e); delete e.trigger.action; } }, // gaoxiong_7 TouchDrag10
+        { type: 6, sample: 0, patch: plain }, // empty-string steps
+    ]);
+    state.playing = true;
+    state.refuse = true;
+    engine.onEvent(down(0, 0), zones[0]); // the pose does not allow it
+    state.refuse = false;
+    engine.onEvent(down(0, 0), zones[1]); // its parameter is out of range
+    assert.deepEqual(calls, []);
+    engine.onEvent(down(0, 0), zones[2]); // nothing to play
+    engine.onEvent(down(0, 0), zones[3]);
+    assert.deepEqual(calls, ['fire', 'fire']); // reported, but nothing was cut
+});
+
+test('hold and drag triggers still wait for the running motion', () => {
+    const { engine, zones, calls, state } = env([{ type: 3, sample: 0 }]);
+    state.playing = true;
+    engine.onEvent(down(0, 0), zones[0]);
+    state.nowMs = 1500;
+    engine.tick(1500);
+    assert.deepEqual(calls, []);
+});
+
+test('a long press never also fires a click', () => {
+    const { engine, zones, fired, state } = env([{ type: 3, sample: 0 }, { type: 2, sample: 0 }]);
+    const hold = zones.find(z => z.trigger.type === 3);
+    const drag = zones.find(z => z.trigger.type === 2);
+    engine.onEvent(down(0, 0), hold);
+    state.nowMs = 1000;
+    engine.tick(1000);
+    state.nowMs = 1100;
+    engine.onEvent(up(0, 0), hold);
+    assert.deepEqual(fired.map(f => f.action), ['touch_idle1']);
+    engine.onEvent(down(0, 0), drag);
+    state.nowMs = 2100;
+    engine.tick(2100);
+    engine.onEvent(up(0, 0), drag);
+    assert.equal(fired.length, 1);
+});
+
+test('wouldFire tells which of several zones on one part answers a click now', () => {
+    const { engine, zones, state } = env([{ type: 9, sample: 0, patch: (e) => { e.trigger.num2 = 0.2; } },
+        { type: 9, sample: 1 }, { type: 10, sample: 0 }]);
+    state.params.touch_drag1 = 0.5;
+    assert.deepEqual(zones.map(z => engine.wouldFire(z)), [false, true, false]);
+    state.params.touch_drag1 = 0.1;
+    assert.deepEqual(zones.map(z => engine.wouldFire(z)), [true, false, false]);
 });
 
 test('type-3 long-press steps actionList at its times; early release fires last', () => {
@@ -178,19 +286,14 @@ test('type-9 click only fires while the watched param is inside [num, num2)', ()
     ]);
     const z = zones.find(z => z.trigger.type === 9);
     state.params.touch_drag1 = 0.5; // outside [0, 0.2)
-    engine.onEvent(down(0, 0), z); // t = 0
-    state.nowMs = 100;
-    engine.tick(100);
-    state.nowMs = 150;
+    engine.onEvent(down(0, 0), z);
     engine.onEvent(up(0, 0), z);
     assert.equal(fired.length, 0);
 
     state.nowMs = 200;
     state.params.touch_drag1 = 0.1; // inside
     engine.onEvent(down(0, 0), z);
-    state.nowMs = 300;
-    engine.tick(300);
-    assert.deepEqual(fired, [{ zoneId: z.id, action: 'touch_drag3', t: 300 }]);
+    assert.deepEqual(fired, [{ zoneId: z.id, action: 'touch_drag3', t: 200 }]);
 });
 
 test('type-10 animationPlay fires at rate crossing, once per stream, re-armed on loop restart', () => {
@@ -221,19 +324,13 @@ test('xiaqi: player takes the top row -> win:true action fires and the board res
     const cell = (i) => zones.find(z => z.trigger.type === 15 && z.trigger.index === i);
     const winZone = zones.find(z => z.trigger.type === 16 && z.trigger.win === true);
 
-    engine.onEvent(down(10, 10), cell(1)); // t = 0
-    state.nowMs = 100;
-    engine.tick(100);
-    state.nowMs = 200;
-    engine.onEvent(down(20, 10), cell(2));
-    state.nowMs = 300;
-    engine.tick(300);
+    // the cells carry a parameter, so they answer on the release
+    const click = (zone, t) => { engine.onEvent(down(0, 0), zone); state.nowMs = t; engine.onEvent(up(0, 0), zone); };
+    click(cell(1), 100);
+    click(cell(2), 300);
     assert.deepEqual(engine.stats().board.cells, [1, 1, 0, 0, 0, 0, 0, 0, 0]);
 
-    state.nowMs = 400;
-    engine.onEvent(down(30, 10), cell(3));
-    state.nowMs = 500;
-    engine.tick(500);
+    click(cell(3), 500);
 
     const winFire = fired.find(f => f.zoneId === winZone.id);
     assert.ok(winFire, 'win action fired');
@@ -256,23 +353,13 @@ test('xiaqi aiMove: win-if-possible, then block, then centre', () => {
     const cell = (i) => zones.find(z => z.trigger.type === 15 && z.trigger.index === i);
     assert.equal(engine.aiMove(), 5); // empty board -> centre
 
-    engine.onEvent(down(0, 0), cell(1)); // t = 0
-    state.nowMs = 100;
-    engine.tick(100);
-    state.nowMs = 200;
-    engine.onEvent(down(0, 0), cell(2));
-    state.nowMs = 300;
-    engine.tick(300);
+    const click = (zone, t) => { engine.onEvent(down(0, 0), zone); state.nowMs = t; engine.onEvent(up(0, 0), zone); };
+    click(cell(1), 100);
+    click(cell(2), 300);
     assert.equal(engine.aiMove(), 3); // must block the top row
 
-    state.nowMs = 400;
-    engine.onEvent(down(0, 0), cell(4)); // AI takes 4
-    state.nowMs = 500;
-    engine.tick(500);
-    state.nowMs = 600;
-    engine.onEvent(down(0, 0), cell(5)); // AI takes 5
-    state.nowMs = 700;
-    engine.tick(700);
+    click(cell(4), 500); // AI takes 4
+    click(cell(5), 700); // AI takes 5
     assert.equal(engine.aiMove(), 6); // AI completes 4-5-6 before blocking
 });
 

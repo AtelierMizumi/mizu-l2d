@@ -1,7 +1,8 @@
 // What one motion leaves behind for the next. Motions write part opacities and
 // parameters straight into the model, and nothing takes them back: a part that
-// a motion hid stays hidden, unless the following motion also has a curve for
-// it. Pure logic; the host injects how parts are written.
+// a motion hid stays hidden, and a parameter it was moving stays halfway when a
+// click cuts it, unless the following motion also has a curve for it. Pure
+// logic; the host injects how parts and parameters are written.
 (function (root) {
     'use strict';
 
@@ -26,32 +27,54 @@
             ...of(CURVE_PARAMETER), ...of(CURVE_PART_OPACITY), ...of(CURVE_MODEL)];
     }
 
-    // motionData: the runtime's parsed motion3.json ({ curves: [{ type, id }] })
+    const SEGMENT_BEZIER = 1; // CubismMotionSegmentType_Bezier
+
+    // What a motion drives: its parts, and the value each parameter ends on.
+    // motionData is the runtime's parsed motion3.json.
     function curvesOf(motionData) {
         const parts = new Set();
+        const params = new Map();
         for (const c of (motionData && motionData.curves) || []) {
-            if (c && c.type === CURVE_PART_OPACITY) parts.add(c.id);
+            if (c.type === CURVE_PART_OPACITY) parts.add(c.id);
+            if (c.type !== CURVE_PARAMETER || !c.segmentCount) continue;
+            const last = motionData.segments[c.baseSegmentIndex + c.segmentCount - 1];
+            const end = last.basePointIndex + (last.segmentType === SEGMENT_BEZIER ? 3 : 1);
+            params.set(c.id, motionData.points[end].value);
         }
-        return { parts };
+        return { parts, params };
     }
 
     // resetPart(id) puts one part back to the opacity it has in the model file.
-    function createHandover({ resetPart } = {}) {
-        let driven = new Set();
+    function createHandover({ resetPart, readParam, writeParam, easeMs = 300 } = {}) {
+        let previous = { parts: new Set(), params: new Map() };
+        const easing = new Map(); // parameter -> { from, to, t0 }
 
-        // Called when a motion starts, whatever ended the previous one.
-        function begin(next) {
-            const parts = (next && next.parts) || new Set();
-            for (const id of driven) if (!parts.has(id)) resetPart(id);
-            driven = new Set(parts);
+        // Called when a motion starts, whatever ended the previous one. `cut`:
+        // the previous one was still under way.
+        function begin(next, { cut = false, now = 0 } = {}) {
+            for (const id of previous.parts) if (!next.parts.has(id)) resetPart(id);
+            if (cut) {
+                for (const [id, to] of previous.params) easing.set(id, { from: readParam(id), to, t0: now });
+            }
+            for (const id of next.params.keys()) easing.delete(id);
+            previous = next;
+        }
+
+        function tick(now) {
+            for (const [id, e] of easing) {
+                const k = Math.max(0, Math.min(1, (now - e.t0) / easeMs));
+                writeParam(id, e.to + (e.from - e.to) * Math.pow(1 - k, 3)); // ease-out
+                if (k === 1) easing.delete(id);
+            }
         }
 
         function reset() {
-            for (const id of driven) resetPart(id);
-            driven = new Set();
+            for (const id of previous.parts) resetPart(id);
+            previous = { parts: new Set(), params: new Map() };
+            easing.clear();
         }
 
-        return { begin, reset };
+        return { begin, tick, reset };
     }
 
     root.MizuEngine = root.MizuEngine || {};

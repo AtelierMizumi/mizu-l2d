@@ -85,7 +85,7 @@ const results = await withPage(prefab, async (page) => {
         const clickY = pt?.y ?? z.y;
         const expectedAction = await page.evaluate(`findHotspotAtPoint({ x: ${clickX}, y: ${clickY} })?.action`);
         await page.click(clickX, clickY);
-        await new Promise(r => setTimeout(r, 300)); // 0.1 s fire delay + status refresh
+        await new Promise(r => setTimeout(r, 300)); // status refresh
         const st = await page.evaluate('window.mizu.status()');
         const parsed = JSON.parse(st);
         out.push({ action: z.action, expectedAction, clicked: { x: clickX, y: clickY }, lastTap: parsed.lastTap, tips: parsed.tips });

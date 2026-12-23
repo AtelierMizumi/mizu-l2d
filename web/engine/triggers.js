@@ -4,12 +4,15 @@
 // clock (driven from tick()/onEvent), so tests use a fake clock and the host
 // drives everything from its frame loop.
 //
-// Gate order for every pointer fire (PARITY-PLAN Task 7 contract):
-//   1. cooldown (limitTimeMs since the zone last fired)
-//   2. busy (ctx.isMotionPlaying(), unless trigger type 6)
-//   3. ctx.canFire(zone) (host state gate)
-//   4. type-specific conditions
-// A blocked pending click is dropped, not re-queued. Engine-initiated fires
+// Clicks (types 2/6/9/11/15) answer at once (PARITY-SPEC AC-2.x, owner decision
+// 2026-12-23): a zone that can only be clicked fires on the press, one that can
+// also be dragged fires on the release of a short, still press. Gate order:
+//   1. cooldown (limitTimeMs, at least REPEAT_GUARD_MS)
+//   2. ctx.canFire(zone, { interrupting }) (host state gate)
+//   3. type-specific conditions
+//   4. ctx.interrupt(zone) when a motion or voice runs and there is one to play
+// Hold and drag triggers (1/3/4/7/8) keep the game's gate: cooldown, not
+// while ctx.isMotionPlaying(), then ctx.canFire(zone). Engine-initiated fires
 // (type 10 animationPlay, xiaqi win/lose results) skip the pointer gates: they
 // are scripted consequences rather than pointer events (the fixture overlays
 // result triggers on cell parts and makes them watch the very groups their
@@ -19,7 +22,8 @@
 
     const CLICK_MOVE_TOLERANCE = 30; // model units: click move budget / drag-target radius
     const CLICK_MAX_HOLD_MS = 500;   // down->up window for a click
-    const CLICK_FIRE_DELAY_MS = 100; // a click fires this long after its down
+    const REPEAT_GUARD_MS = 250;     // a double click on one zone is one click
+    const CLICK_TYPES = new Set([2, 6, 9, 11, 15]);
     const PARAM_EPS = 0.01;          // param equality tolerance (types 1/11)
     const LINES = [                 // the 8 xiaqi win lines over cells 1..9
         [1, 2, 3], [4, 5, 6], [7, 8, 9],
@@ -41,6 +45,12 @@
         return null;
     }
 
+    // Dragging moves the zone's own parameter, or others through relations 101/102.
+    function canBeDragged(zone) {
+        return Boolean(zone.param) || (Array.isArray(zone.relations)
+            && zone.relations.some(r => r && (r.type === 101 || r.type === 102)));
+    }
+
     function createTriggerEngine({ zones, ctx } = {}) {
         const zoneList = Array.isArray(zones) ? zones : [];
         const host = ctx || {};
@@ -51,6 +61,7 @@
         const paramValue = typeof host.paramValue === 'function' ? host.paramValue : () => 0;
         const isMotionPlaying = typeof host.isMotionPlaying === 'function' ? host.isMotionPlaying : () => false;
         const canFire = typeof host.canFire === 'function' ? host.canFire : () => true;
+        const interrupt = typeof host.interrupt === 'function' ? host.interrupt : () => {};
         const fire = typeof host.fire === 'function' ? host.fire : () => {};
 
         // ---- classification --------------------------------------------------
@@ -84,8 +95,7 @@
         }
 
         // ---- pointer state ---------------------------------------------------
-        let press = null;                // { zone, x0, y0, lastX, lastY, downT, firedHold, nextStep3 }
-        const pendingClicks = new Map(); // zone -> fireAt (click fires 0.1 s after its down)
+        let press = null;                // { zone, x0, y0, lastX, lastY, downT, click, firedHold, nextStep3 }
         let frameDrags = [];             // type-13 deltas for the window ending at the last tick
         let lastTickT = now();
 
@@ -93,12 +103,8 @@
         const board = { cells: [0, 0, 0, 0, 0, 0, 0, 0, 0], moves: 0 };
 
         // ---- gates + firing --------------------------------------------------
-        function gatesPass(z, t) {
-            const r = rec(z);
-            if (t - r.lastFired < cooldownMs(z)) return false;  // 1. cooldown
-            if ((z.trigger && z.trigger.type) !== 6 && isMotionPlaying()) return false; // 2. busy
-            if (!canFire(z)) return false;                      // 3. state gate
-            return true;                                        // 4. type-specific: caller
+        function gatesPass(z, t) { // hold and drag triggers
+            return t - rec(z).lastFired >= cooldownMs(z) && !isMotionPlaying() && canFire(z);
         }
 
         function doFire(z, action, t) {
@@ -107,7 +113,7 @@
             fire(z, action);
         }
 
-        // ---- click recognition (types 2/6/15 share it) -----------------------
+        // ---- clicks (types 2/6/9/11/15) --------------------------------------
         // type 6 cycles its actionList per click (poke counter); entries may be
         // empty strings — fired as-is, the host/relations layer gives them meaning.
         function cycleAction(z, tr) {
@@ -136,15 +142,26 @@
             return num !== null && Math.abs(v - num) <= PARAM_EPS;
         }
 
+        // Would a click on this zone be accepted now?
+        function clickAllowed(z, t, busy) {
+            const tr = z.trigger || {};
+            if (!CLICK_TYPES.has(tr.type)) return false;
+            if (t - rec(z).lastFired < Math.max(cooldownMs(z), REPEAT_GUARD_MS)) return false;
+            if (!canFire(z, { interrupting: busy })) return false;
+            return (tr.type !== 9 && tr.type !== 11) || paramConditionOk(tr, z);
+        }
+
         function fireClick(z, t) {
             const tr = z.trigger || {};
-            if (!gatesPass(z, t)) return;
+            const busy = isMotionPlaying();
+            if (!clickAllowed(z, t, busy)) return;
             if (tr.type === 15) {
                 placeMark(z, t);
                 return;
             }
-            if ((tr.type === 9 || tr.type === 11) && !paramConditionOk(tr, z)) return;
-            doFire(z, tr.type === 6 ? cycleAction(z, tr) : z.action, t);
+            const action = tr.type === 6 ? cycleAction(z, tr) : z.action;
+            if (busy && action) interrupt(z); // nothing to play: nothing to cut
+            doFire(z, action, t);
         }
 
         // ---- xiaqi board (types 15/16) ---------------------------------------
@@ -238,15 +255,13 @@
                 press = hitZone ? {
                     zone: hitZone,
                     x0: ev.x, y0: ev.y, lastX: ev.x, lastY: ev.y,
-                    downT: t, firedHold: false, nextStep3: 0,
+                    downT: t, click: false, firedHold: false, nextStep3: 0,
                 } : null;
                 if (!hitZone || !hitZone.trigger) return;
                 const type = hitZone.trigger.type;
-                // click recognition covers 2/6 and the param-conditioned
-                // clicks (9/11) and xiaqi cells (15); the type-specific
-                // conditions are applied when the pending fire comes due
-                if (type === 2 || type === 6 || type === 9 || type === 11 || type === 15) {
-                    pendingClicks.set(hitZone, t + CLICK_FIRE_DELAY_MS);
+                if (CLICK_TYPES.has(type)) {
+                    if (canBeDragged(hitZone)) press.click = true; // decided on the release
+                    else fireClick(hitZone, t);
                 } else if (type === 1) {
                     checkParamEquals(hitZone, t); // contract: checked on down and in tick
                 } else if (type === 4) {
@@ -255,6 +270,10 @@
                 return;
             }
             if (!press || !press.zone) return;
+            if (ev.type === 'cancel') { // the pointer was taken away
+                press = null;
+                return;
+            }
             const z = press.zone;
             const tr = z.trigger || {};
             if (ev.type === 'move') {
@@ -268,17 +287,14 @@
                 }
                 press.lastX = ev.x;
                 press.lastY = ev.y;
-                if (Math.hypot(dx, dy) > CLICK_MOVE_TOLERANCE && pendingClicks.has(z)) {
-                    pendingClicks.delete(z); // it became a drag, not a click
-                }
+                if (Math.hypot(dx, dy) >= CLICK_MOVE_TOLERANCE) press.click = false; // it became a drag
                 if (tr.type === 4 && !press.firedHold) checkDragTarget(z, dx, dy, t);
                 return;
             }
             if (ev.type === 'up') {
                 const elapsed = t - press.downT;
                 const dist = Math.hypot(ev.x - press.x0, ev.y - press.y0);
-                const validClick = dist <= CLICK_MOVE_TOLERANCE && elapsed <= CLICK_MAX_HOLD_MS;
-                if (pendingClicks.has(z) && !validClick) pendingClicks.delete(z); // too slow / too far
+                if (press.click && dist < CLICK_MOVE_TOLERANCE && elapsed < CLICK_MAX_HOLD_MS) fireClick(z, t);
                 if (tr.type === 3) {
                     const list = Array.isArray(tr.actionList) ? tr.actionList : [];
                     if (press.nextStep3 < list.length && typeof tr.last === 'string' && tr.last &&
@@ -294,13 +310,7 @@
         // ---- frame tick ------------------------------------------------------
         function tick(nowArg) {
             const t = typeof nowArg === 'number' ? nowArg : now();
-            // 1. due click fires (0.1 s after their down; valid releases keep them pending)
-            for (const [z, fireAt] of pendingClicks) {
-                if (t < fireAt) continue;
-                pendingClicks.delete(z);
-                fireClick(z, t);
-            }
-            // 2. held-zone progress checks
+            // 1. held-zone progress checks
             if (press && press.zone) {
                 const z = press.zone;
                 const tr = z.trigger || {};
@@ -334,7 +344,7 @@
                     }
                 }
             }
-            // 3. type-13 deltas accumulated since the previous tick
+            // 2. type-13 deltas accumulated since the previous tick
             if (frameDrags.length) frameDrags = [];
             for (const [z, r] of rt) {
                 if (r.drag && (r.drag.dx !== 0 || r.drag.dy !== 0)) {
@@ -417,6 +427,7 @@
             tick,
             setMotionProgress,
             isActionAllowed,
+            wouldFire: (zone) => clickAllowed(zone, now(), isMotionPlaying()),
             activeParamDrags: () => frameDrags.slice(),
             resetBoard,
             aiMove,

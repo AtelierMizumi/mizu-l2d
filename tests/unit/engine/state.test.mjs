@@ -299,3 +299,77 @@ test('idle: 0 zones return to base idle and clear the offset (real meikelunbao_2
     assert.deepEqual(eng.sequenceOffset(), { x: 0, y: 0 });
     assert.equal(eng.describe().sequence.prefix, 'touch_idle'); // idle: 0 still tracks its sequence
 });
+
+// ---- several zones per action, and clicks that cut a running motion ----
+
+const POSES = makeIdleMotions({ 0: 'idle', 2: 'idle2', 3: 'idle3', 6: 'idle6' });
+
+test('zones that share an action name keep their own pose', () => {
+    // antu_2: ten zones carry the action "idle", each with its own pose
+    const zones = [toZone({ id: 3, trigger: { type: 2, action: 'idle' }, idle: 3 }),
+        toZone({ id: 45, trigger: { type: 2, action: 'idle' }, idle: 2 })];
+    const eng = createStateEngine({ zones, idleMotions: POSES, ctx: makeCtx() });
+    eng.onActionFired('idle', zones[0]);
+    assert.equal(eng.current(), 3);
+    assert.equal(eng.idleGroup(), 'idle3');
+    eng.onActionFired('idle', zones[1]);
+    assert.equal(eng.current(), 2);
+});
+
+test('settle applies the revert a cut action still owed, once', () => {
+    const zones = [toZone({ trigger: { type: 2, action: 'touch_idle6' }, idle: 6, revertIdle: 0 }),
+        toZone({ trigger: { type: 2, action: 'touch_head' } })];
+    const ctx = makeCtx();
+    const eng = createStateEngine({ zones, idleMotions: POSES, ctx });
+    eng.onActionFired('touch_idle6', zones[0]);
+    ctx.play('touch_idle6');
+    assert.equal(eng.running(), 'touch_idle6');
+    eng.settle();
+    assert.equal(eng.current(), 0);
+    assert.equal(eng.idleGroup(), 'idle');
+    assert.equal(eng.pendingRevert(), null); // the new motion plays next, not the revert
+    assert.equal(eng.running(), null);
+    eng.onActionFired('touch_head', zones[1]);
+    eng.settle();
+    assert.equal(eng.current(), 0);
+});
+
+test('settle keeps a pose that was reached for good (antu_2 lift)', () => {
+    const zones = [toZone({ trigger: { type: 2, action: 'touch_idle2' }, idle: 2 })];
+    const eng = createStateEngine({ zones, idleMotions: POSES, ctx: makeCtx() });
+    eng.onActionFired('touch_idle2', zones[0]);
+    eng.settle();
+    assert.equal(eng.current(), 2);
+    assert.equal(eng.idleGroup(), 'idle2');
+});
+
+test('canFire for an interrupting click judges the pose the cut action leads to', () => {
+    const lift = toZone({ trigger: { type: 2, action: 'touch_idle2' }, idle: 2 });
+    const back = toZone({ trigger: { type: 2, action: 'touch_idle6' }, idle: 6, revertIdle: 0 });
+    const panel = toZone({ trigger: { type: 2, action: 'x' }, ignoreAction: true, ignore: ['touch_idle2'] });
+    const atRest = toZone({ trigger: { type: 2, action: 'y' }, reactCondition: { idleOn: [0] } });
+    const notInPose = toZone({ trigger: { type: 2, action: 'z' }, ignore: ['idle2'] });
+    const ctx = makeCtx();
+    const eng = createStateEngine({ zones: [lift, back, panel, atRest, notInPose], idleMotions: POSES, ctx });
+
+    eng.onActionFired('touch_idle2', lift);
+    ctx.play('touch_idle2');
+    assert.equal(eng.canFire(panel), false); // the game's own rule while it plays
+    assert.equal(eng.canFire(panel, { interrupting: true }), true);
+    assert.equal(eng.canFire(atRest, { interrupting: true }), false); // she stays in pose 2
+    assert.equal(eng.canFire(notInPose, { interrupting: true }), false);
+
+    eng.onActionFired('touch_idle6', back); // plays in pose 6, then returns to 0
+    ctx.play('touch_idle6');
+    assert.equal(eng.canFire(atRest, { interrupting: true }), true);
+    assert.equal(eng.current(), 6, 'asking changes nothing');
+});
+
+test('an enable list accepts the motion being interrupted', () => {
+    const zone = toZone({ trigger: { type: 2, action: 'x' }, enable: ['touch_drag1'] });
+    const ctx = makeCtx({ playing: 'touch_drag1' });
+    const eng = createStateEngine({ zones: [zone], idleMotions: POSES, ctx });
+    assert.equal(eng.canFire(zone, { interrupting: true }), true);
+    ctx.play('touch_head');
+    assert.equal(eng.canFire(zone, { interrupting: true }), false);
+});

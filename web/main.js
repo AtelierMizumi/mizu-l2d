@@ -444,13 +444,61 @@ function applyRemoveComList(action, active) {
 }
 
 function engineFire(zone, action) {
-    void zone;
     if (!action) return;
     lastTap = action;
     engineLastAction = action;
     const lineKey = window.MizuDialogue?.keyForAction(action);
     if (lineKey) dialogue?.say(lineKey);
-    StateManager.playAction(action);
+    StateManager.playAction(action, zone);
+}
+
+// ---------- cutting a running motion ----------
+// Group whose end has been accounted for although it still plays, because the
+// motion that replaces it is loading. Cleared when a motion starts.
+let settledGroup = null;
+
+function interactionGroup() { // the non-idle group playing now, or null
+    const mm = model?.internalModel.motionManager;
+    const group = mm?.state.currentGroup;
+    return group !== undefined && group !== StateManager.currentIdleGroup ? group : null;
+}
+
+// Another motion is about to replace the running one: apply what its end would
+// have changed (pose revert, hidden parts), once.
+function settleMotion() {
+    const group = interactionGroup();
+    // the action fired last may still be loading while an older one plays
+    const action = engineState?.running() ?? (group !== settledGroup ? group : null);
+    motionWasPlaying = false;
+    motionWasPlayingGroup = null;
+    settledGroup = group;
+    engineState?.settle();
+    if (action) applyRemoveComList(action, false);
+    StateManager.syncFromEngineState();
+}
+
+// A click cuts the running motion and voice (PARITY-SPEC AC-2.1). The old
+// motion keeps moving until the new one is loaded.
+function interruptRunning() {
+    dialogue?.interrupt();
+    settleMotion();
+}
+
+const CLICK_REPEAT_MS = 250; // same guard as the trigger engine
+
+// Clicks on hotspots without a drags[] zone: head, body, special, ▶ and ↺.
+function clickDirect(h) {
+    const now = performance.now();
+    if (now - h.lastFired < Math.max(h.cooldown, CLICK_REPEAT_MS)) return;
+    h.lastFired = now;
+    if (interactionBusy()) interruptRunning();
+    if (h.isReset) {
+        lastTap = h.action;
+        engineLastAction = h.action;
+        StateManager.reset();
+    } else {
+        engineFire(null, h.action);
+    }
 }
 
 function setupInteractionEngine(skins) {
@@ -477,11 +525,12 @@ function setupInteractionEngine(skins) {
         zones: reg.zones,
         ctx: {
             paramValue: readParam,
-            // motion + interaction-voice window both read as busy; type-6
-            // zones bypass inside the engine (spec decision 1)
+            // motion + interaction-voice window both read as busy: a click then
+            // interrupts, a hold or drag trigger waits
             isMotionPlaying: () => interactionBusy(),
-            canFire: (zone) => (engineState ? engineState.canFire(zone) : true),
+            canFire: (zone, opts) => (engineState ? engineState.canFire(zone, opts) : true),
             now: () => performance.now(),
+            interrupt: interruptRunning,
             fire: engineFire,
         },
     });
@@ -516,7 +565,7 @@ function setupInteractionEngine(skins) {
         get fallbackUsed() { return !!(engineZones && engineZones.fallbackUsed); },
         state: () => (engineState ? engineState.describe() : null),
         get lastAction() { return engineLastAction; },
-        canFire: (zone) => (engineState ? engineState.canFire(zone) : true),
+        canFire: (zone, opts) => (engineState ? engineState.canFire(zone, opts) : true),
         stats: () => (engineTriggers ? engineTriggers.stats() : null),
         get paramEngine() { return engineParams; },
     };
@@ -565,12 +614,20 @@ function setupMotionHandover(m) {
             const i = parts.ids.indexOf(id);
             if (i >= 0) m.internalModel.coreModel.setPartOpacityByIndex(i, defaults[i]);
         },
+        readParam,
+        writeParam,
     });
     const mm = m.internalModel.motionManager;
-    mm.on('motionStart', (group, index) => {
+    let previous = null;
+    mm.on('motionStart', (group, index) => { // emitted before the old motion is dropped
         const data = mm.motionGroups[group]?.[index]?._motionData;
         window.MizuEngine.orderCurves(data);
-        motionHandover.begin(window.MizuEngine.curvesOf(data));
+        // an idle has no end to be cut short of
+        const cut = previous !== null && !/^(idle\d*|effect)$/i.test(previous) && !mm.isFinished();
+        motionHandover.begin(window.MizuEngine.curvesOf(data), { cut, now: performance.now() });
+        previous = group;
+        settledGroup = null;
+        activeMotionSince = null; // the same group can start again
     });
 }
 
@@ -631,15 +688,14 @@ async function loadAnimatorFades(prefab) {
     }
 }
 
-// Interaction gate (spec decision 1): while a non-idle motion plays, or the
-// interaction's own voice is still inside its reading window, further triggers
-// are ignored — clicks never cut a running animation + voice. The voice branch
-// expires with the bubble (dialogue.busyUntil) so a stalled audio element can
-// never lock interactions permanently (AC-2.5). Type-6 zones may bypass.
+// True while a non-idle motion plays, or the interaction's own voice is still
+// inside its reading window. A click then interrupts; hold and drag triggers
+// and idle chatter wait. The voice branch expires with the bubble
+// (dialogue.busyUntil), so a stalled audio element cannot hold them forever
+// (AC-2.5).
 function interactionBusy() {
     if (!model) return false;
-    const mm = model.internalModel.motionManager;
-    if (mm.state.currentGroup !== undefined && mm.state.currentGroup !== StateManager.currentIdleGroup) return true;
+    if (interactionGroup() !== null) return true;
     if (dialogue && performance.now() < (dialogue.busyUntil ?? 0)) return true;
     return false;
 }
@@ -716,10 +772,14 @@ const StateManager = {
         model.internalModel.motionManager.groups.idle = d.idleGroup;
     },
 
-    playAction(action) {
+    // `zone`: the drags[] entry that was clicked, when there is one
+    playAction(action, zone = null) {
         touchActivity();
         if (!model) return false;
         const actLower = action.toLowerCase();
+        const mm = model.internalModel.motionManager;
+        const cutting = interactionGroup();
+        settleMotion(); // for callers that did not interrupt (control API, menus)
 
         // Pose groups played without a matching zone (locked-tap advance, ctl
         // motion) settle into that pose — synthesize the state so the busy
@@ -729,13 +789,18 @@ const StateManager = {
         if (poseMatch && engineState && !zoneMatches) {
             engineState.setState(parseInt(poseMatch[1], 10));
         }
-        if (engineState) engineState.onActionFired(actLower);
+        if (engineState) engineState.onActionFired(actLower, zone);
         this.syncFromEngineState();
 
-        const started = model.motion(action, undefined, 3);
+        // Action "idle" on a zone with a pose means that pose, not the base idle.
+        const group = zone && actLower === this.baseIdleGroup.toLowerCase() ? this.currentIdleGroup : action;
+        // The library refuses a group that is already current. Only its record is
+        // cleared: with an empty queue it would start the idle in between.
+        if (group === cutting) mm.state.complete();
+        const started = model.motion(group, undefined, 3);
         applyRemoveComList(actLower, true);
         this.updateUi();
-        try { buildHotspots(); } catch (err) { console.error('[mizu] buildHotspots error:', err); }
+        refreshSequenceHotspots();
         return started;
     },
 
@@ -751,6 +816,7 @@ const StateManager = {
     },
 
     reset() {
+        settleMotion();
         if (engineState) engineState.reset();
         if (engineParams) engineParams.resetParams();
         this.currentState = 0;
@@ -766,7 +832,7 @@ const StateManager = {
             model.motion(this.baseIdleGroup, undefined, 3);
         }
         this.updateUi();
-        try { buildHotspots(); } catch (err) { console.error('[mizu] buildHotspots error:', err); }
+        refreshSequenceHotspots();
     },
 
     setState(target) {
@@ -781,13 +847,14 @@ const StateManager = {
                           motions.find(m => m.toLowerCase() === `touch_idle${target}`);
         if (!idleGroup) return false;
 
+        settleMotion();
         // the engine owns the bookkeeping and plays the pose motion via its
         // low-level ctx hooks; the facade mirrors + refreshes the UI
         const ok = engineState ? engineState.setState(target) : false;
         if (!ok) return false;
         this.syncFromEngineState();
         this.updateUi();
-        try { buildHotspots(); } catch (err) { console.error('[mizu] buildHotspots error:', err); }
+        refreshSequenceHotspots();
         return true;
     },
 
@@ -1252,7 +1319,8 @@ function updateHotspotCounter() {
 function buildHotspots(skins) {
     if (skins !== undefined) currentSkins = skins;
     if (!model) return;
-    badgeLayer.removeChildren();
+    for (const badge of badgeLayer.removeChildren()) badge.destroy({ children: true });
+    setHovered(null);
     hotspots = [];
 
     const groups = Object.keys(model.internalModel.settings.motions || {});
@@ -1271,7 +1339,6 @@ function buildHotspots(skins) {
             label: zone.label,
             cooldown: zone.limitTimeMs,
             lastFired: -Infinity,
-            badge: makeBadge(hotspots.length + 1, String(hotspots.length + 1), 'normal'),
         });
     }
     // The assistant touch parts (head/body/special) always respond in the game,
@@ -1296,67 +1363,62 @@ function buildHotspots(skins) {
                 label: t(z.labelKey),
                 cooldown: dragsLimitTimeMs(currentSkins, z.part, act),
                 lastFired: -Infinity,
-                badge: makeBadge(hotspots.length + 1, String(hotspots.length + 1), 'normal'),
             });
         }
     }
 
-    // 2. Sequence Next & Reset badges (anchored, not mesh-hittable)
+    refreshSequenceHotspots();
+    window.__mizu.hotspots = hotspots;
+    if (tipsOn) badgeLayer.visible = true;
+}
+
+// The ▶ and ↺ hotspots (anchored, not mesh-hittable) follow the pose. Actions
+// change only these: rebuilding every zone cost a text texture per badge on
+// each click, and forgot when a zone last fired.
+function refreshSequenceHotspots() {
+    if (!model) return;
+    const motions = Object.keys(model.internalModel.settings.motions || {});
+    const lastFired = { next: -Infinity, reset: -Infinity };
+    for (let i = hotspots.length - 1; i >= 0; i--) {
+        const h = hotspots[i];
+        if (!h.isSequence && !h.isReset) continue;
+        lastFired[h.badgeType] = h.lastFired;
+        if (h === hoveredHotspot) setHovered(null);
+        h.badge?.destroy({ children: true });
+        hotspots.splice(i, 1);
+    }
+    const add = (type, h) => hotspots.push({
+        zone: null, index: -1, cooldown: CLICK_REPEAT_MS, badgeType: type, lastFired: lastFired[type], ...h,
+    });
+
     if (StateManager.currentState === 0) {
-        const drag1 = groupByName.get('touch_drag1');
-        const startAction = drag1 || groupByName.get('touch_idle1');
+        const startAction = ['touch_drag1', 'touch_idle1']
+            .map(name => motions.find(m => m.toLowerCase() === name)).find(Boolean);
         if (startAction) {
-            hotspots.push({
-                zone: null,
-                action: startAction,
-                index: -1,
-                part: 'SequenceStart',
-                label: t('zoneDragStart'),
-                isSequence: true,
-                badgeOffset: { x: 85, y: -10 },
-                cooldown: 1000,
-                lastFired: -Infinity,
-                badge: makeBadge(hotspots.length + 1, '▶', 'next'),
-            });
+            add('next', { action: startAction, part: 'SequenceStart', label: t('zoneDragStart'),
+                isSequence: true, badgeOffset: { x: 85, y: -10 } });
         }
     } else {
         const nextAction = StateManager.activeSequence?.nextAction;
-        if (nextAction && groups.includes(nextAction)) {
-            const match = nextAction.match(/\d+$/);
-            const stepNum = match ? match[0] : '';
-            hotspots.push({
-                zone: null,
-                action: nextAction,
-                index: -1,
-                part: nextAction,
-                label: `${t('zoneStepNext')} ${stepNum}`.trim(),
-                isSequence: true,
-                badgeOffset: { x: 85, y: -10 },
-                cooldown: 1000,
-                lastFired: -Infinity,
-                badge: makeBadge(hotspots.length + 1, '▶', 'next'),
-            });
+        if (nextAction && motions.includes(nextAction)) {
+            const stepNum = nextAction.match(/\d+$/)?.[0] ?? '';
+            add('next', { action: nextAction, part: nextAction, label: `${t('zoneStepNext')} ${stepNum}`.trim(),
+                isSequence: true, badgeOffset: { x: 85, y: -10 } });
         }
-
-        const resetAction = StateManager.baseIdleGroup;
-        hotspots.push({
-            zone: null,
-            action: resetAction,
-            index: -1,
-            part: 'ResetPose',
-            label: t('zonePoseReset'),
-            isReset: true,
-            badgeOffset: { x: -85, y: 15 },
-            cooldown: 1000,
-            lastFired: -Infinity,
-            badge: makeBadge(hotspots.length + 1, '↺', 'reset'),
-        });
+        add('reset', { action: StateManager.baseIdleGroup, part: 'ResetPose', label: t('zonePoseReset'),
+            isReset: true, badgeOffset: { x: -85, y: 15 } });
     }
-
     updateHotspotCounter();
     if (tipsToggle) tipsToggle.hidden = hotspots.length === 0;
-    window.__mizu.hotspots = hotspots;
-    if (tipsOn) badgeLayer.visible = true;
+}
+
+// Badges exist only once the tips have been shown.
+function ensureBadges() {
+    hotspots.forEach((h, i) => {
+        if (h.badge) return;
+        const icon = { next: '▶', reset: '↺' }[h.badgeType];
+        h.badge = makeBadge(i + 1, icon ?? String(i + 1), h.badgeType ?? 'normal');
+    });
 }
 
 // Live mesh bbox of a hotspot in model space, or null when the drawable is
@@ -1470,6 +1532,7 @@ function setHovered(h) {
 function updateHotspots() {
     if (!model) return;
     const internal = model.internalModel;
+    ensureBadges();
 
     // Stable character anchor (screen-space torso)
     const anchorX = Math.max(80, Math.min(window.innerWidth - 80, model.x));
@@ -1626,30 +1689,18 @@ function setupPointerEvents() {
                 }
                 return;
             }
-            const now = performance.now();
-            if (now - h.lastFired < h.cooldown) return;
-            if (!h.isReset && interactionBusy()) return;
-            h.lastFired = now;
-            lastTap = h.action;
-            engineLastAction = h.action;
-            if (h.isReset) StateManager.reset();
-            else {
-                const lineKey = window.MizuDialogue?.keyForAction(h.action);
-                if (lineKey) dialogue?.say(lineKey);
-                StateManager.playAction(h.action);
-            }
+            clickDirect(h);
             return;
         }
         if (placementLocked) {
-            // The empty-canvas tap is an interaction too: it must respect the
-            // busy gate (a running animation+voice is never cut) exactly like
-            // zone clicks do.
-            if (interactionBusy()) return;
-            // In locked mode: tapping on model advances sequence if in resting sequence
-            if (StateManager.currentState > 0 && StateManager.activeSequence?.nextAction) {
-                StateManager.next();
+            // In locked mode a tap beside every zone advances a held sequence,
+            // like a click on ▶. A tap that would only say a line never cuts one.
+            const next = hotspots.find(x => x.isSequence);
+            if (StateManager.currentState > 0 && next) {
+                clickDirect(next);
                 return;
             }
+            if (interactionBusy()) return;
             model.tap(e.clientX, e.clientY);
             const lineKey = window.MizuDialogue?.keyForAction('touch_body');
             if (lineKey) dialogue?.say(lineKey);
@@ -1671,9 +1722,8 @@ function setupPointerEvents() {
                 if (StateManager.reset) StateManager.reset();
             } else {
                 lastEmptyTap = nowMs;
-                if (!placementLocked && StateManager.currentState > 0 && StateManager.activeSequence?.nextAction) {
-                    if (!interactionBusy()) StateManager.next();
-                }
+                const next = hotspots.find(x => x.isSequence);
+                if (!placementLocked && StateManager.currentState > 0 && next) clickDirect(next);
             }
         }
         if (engineTriggers) {
@@ -1689,6 +1739,15 @@ function setupPointerEvents() {
             canvas.style.cursor = hoveredHotspot ? 'pointer' : 'grab';
             saveView();
         }
+        press = null;
+    });
+
+    // the pointer was taken away: no release will follow
+    window.addEventListener('pointercancel', () => {
+        engineTriggers?.onEvent({ type: 'cancel' }, null);
+        if (paramDragZone && engineParams) engineParams.onDragEnd(paramDragZone);
+        paramDragZone = null;
+        pendingParam = null;
         press = null;
     });
 
@@ -1926,6 +1985,7 @@ function unloadCurrent() {
     motionTouchedCamera.clear();
     cameraRestore = null;
     activeMotionSince = null;
+    settledGroup = null;
     lastTap = null;
     if (window.__mizu) window.__mizu.engine = null;
     if (model) {
@@ -2088,30 +2148,38 @@ function tick() {
     // camera heal themselves — this lerp is the safety net for the rest, and
     // it replaces the old per-skin "safety check" parameter list.
     trackMotionCameraTouch();
-    if (motionWasPlaying && !isPlayingMotion) {
-        const endedGroup = motionWasPlayingGroup;
-        if (motionTouchedCamera.size) {
-            const cm = model.internalModel.coreModel;
-            const ids = cm._model?.parameters?.ids;
-            if (ids) {
-                const start = new Map();
-                for (const name of motionTouchedCamera) {
-                    const i = ids.indexOf(name);
-                    if (i >= 0) start.set(i, cm.getParameterValueByIndex(i));
-                }
-                if (start.size) cameraRestore = { start, t0: t0 };
+    if (!isPlayingMotion && motionTouchedCamera.size) {
+        const cm = model.internalModel.coreModel;
+        const ids = cm._model?.parameters?.ids;
+        if (ids) {
+            const start = new Map();
+            for (const name of motionTouchedCamera) {
+                const i = ids.indexOf(name);
+                if (i >= 0) start.set(i, cm.getParameterValueByIndex(i));
             }
-            motionTouchedCamera.clear();
+            if (start.size) cameraRestore = { start, t0: t0 };
         }
-        // Engine hooks on motion end: revert bookkeeping (pendingRevert) and
-        // type-5 removeComList visibility restoration.
+        motionTouchedCamera.clear();
+    }
+    if (motionWasPlaying && !isPlayingMotion) {
+        // Engine hooks on motion end: revert bookkeeping and type-5
+        // removeComList visibility restoration. The facade must follow, or the
+        // reverted idle would read as a running interaction from here on.
+        const endedGroup = motionWasPlayingGroup;
         if (engineState) {
+            const pose = engineState.current();
             engineState.onMotionEnded(endedGroup);
-            const pr = engineState.pendingRevert();
-            if (pr && model) model.internalModel.motionManager.groups.idle = pr.group;
+            if (engineState.current() !== pose) {
+                StateManager.syncFromEngineState();
+                // the library has already started the idle of the pose left behind
+                model.motion(StateManager.currentIdleGroup, undefined, 3);
+                StateManager.updateUi();
+                refreshSequenceHotspots();
+            }
         }
         applyRemoveComList(endedGroup, false);
     }
+    motionHandover?.tick(t0);
     // type-10 animationPlay feed: normalized progress of the playing motion
     if (isPlayingMotion && engineTriggers && activeMotionSince) {
         const durMs = mm.__mizuDurations?.[activeMotionSince.group];
@@ -2123,8 +2191,8 @@ function tick() {
             });
         }
     }
-    motionWasPlayingGroup = isPlayingMotion ? mm.state.currentGroup : null;
-    motionWasPlaying = isPlayingMotion;
+    motionWasPlaying = isPlayingMotion && mm.state.currentGroup !== settledGroup;
+    motionWasPlayingGroup = motionWasPlaying ? mm.state.currentGroup : null;
     if (cameraRestore) {
         const cm = model.internalModel.coreModel;
         const defs = cm?._model?.parameters?.defaultValues;
@@ -2298,7 +2366,7 @@ function installControlApi() {
                     sequence: StateManager.activeSequence,
                     nextAction: StateManager.activeSequence?.nextAction ?? null,
                 },
-                zones: hotspots.map(h => ({ a: h.action, x: Math.round(h.badge.position.x), y: Math.round(h.badge.position.y) })),
+                zones: hotspots.map(h => ({ a: h.action, x: Math.round(h.badge?.position.x ?? 0), y: Math.round(h.badge?.position.y ?? 0) })),
             });
         },
     };

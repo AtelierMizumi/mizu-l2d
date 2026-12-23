@@ -208,6 +208,17 @@
         }
     }
 
+    // A click cuts the running line: silence, no bubble, and the next line may
+    // follow at once.
+    function interrupt() {
+        stopAudio();
+        clearTimeout(hideTimer);
+        hideBubble();
+        busyUntil = 0;
+        gateToken = null;
+        lastSayAt = -Infinity;
+    }
+
     function hideBubble() {
         if (!els?.bubble) return;
         els.bubble.classList.remove('show');
@@ -399,6 +410,7 @@
         return {
             load,
             say,
+            interrupt,
             keyForAction,
             setMuted,
             setChatter,

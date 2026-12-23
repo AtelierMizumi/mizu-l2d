@@ -26,7 +26,7 @@ Read in this order before doing anything:
   hosted in WebKitGTK 6.0 inside a `gtk4-layer-shell` BACKGROUND window.
 - Host: `wall/mizu-l2d-wall.py` (PyGObject GTK4 application).
 - Features shipped & verified:
-  1. **Interaction Parity (100% verified):** All 16 trigger types, gesture drags, parameter relations (101-104), idle-pose state machine, busy gate protocol (voice & animations never interrupted). Pinned by 48 unit tests (`node --test tests/unit/`) and 12 AC probes (`node tests/probe/run-all.mjs`).
+  1. **Interaction Parity (100% verified):** All 16 trigger types, gesture drags, parameter relations (101-104), idle-pose state machine, click policy of 2026-12-23 (PARITY-SPEC P0-2). Pinned by 48 unit tests (`node --test tests/unit/`) and 12 AC probes (`node tests/probe/run-all.mjs`).
   2. **The Mirror Spike (R2d.2):** Dual-monitor setups run a single WebKit view mirrored via `Gtk.WidgetPaintable` to secondary outputs, dropping RAM from 970MB to **342MB RSS** (< 400MB budget). Clicks on mirror window forward to primary view.
   3. **Pause on Cover / Idle (R2b.2):** `NiriWatcher` reads `niri msg --json event-stream`. Freezes `app.ticker` when windows cover the desktop, dropping GPU utilization to 0%.
   4. **Monitor Hotplug (R2d.3):** Disconnecting HDMI cleans up paintables safely; disconnecting primary promotes mirror to primary source.
