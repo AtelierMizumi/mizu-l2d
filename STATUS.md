@@ -45,12 +45,17 @@ Popup cross-check set (owner, 2026-10-31): antu_2 (Azuchi elevator — primary),
 
     Head, body and special never had the 100 ms wait, so they were already fast on master. Cold is above 50 ms in 3
     of 12 clicks on antu_2; it only occurs before the preload has reached a motion. Motions fade in: a tenth of the
-    new motion is reached about 100 ms later (126 to 145 ms). Not measured: the wallpaper host and the mirror,
-    zones that fire on the release.
+    new motion is reached about 100 ms later (126 to 145 ms). The 50 ms goal is not
+    proven: 3 and 4 zones instead of ten, and not measured: the wallpaper host, the mirror, zones that fire on the
+    release. The host itself has not run on this branch.
   - Cost, same conditions, three runs: tick with tips off 0.05 ms on master and branch (gaoxiong_7). Hover:
     0.037 ms per pointer event on master; 0.021 ms per event plus 0.005 ms once per frame on the branch.
+    Tick with tips on: gaoxiong_7 1.23 and 1.34 ms on master (two sets), 1.51 ms (1.27-1.64) on the branch, no gain;
+    baifeng_3 1.87 and 1.31 ms on master, 0.73 ms on the branch, which leaves out hidden zones.
   - Memory of the WebKitGTK web process, baifeng_3 with all 83 motions loaded, off-screen: 298 to 376 MB PSS, +78 MB
     (limit 150), so everything is preloaded. One run.
+  - Tests at the last code change: unit and xfce 101 of 101; `node tests/probe/run-all.mjs` 19 of 19 (Intel GPU).
+    The latency probe is not part of it and ends with FAIL on antu_2 because of the cold clicks above.
   - Open: 284 zones of 40 models carry an `enable` list without the resting `idle` group (272 are clicks with an
     action); they never answer at rest. Type-10 follow-ups watch the group `idle` by index and are only fed
     non-idle motions, so they never fire. The new skins have no `data/words` files: no lines or voice until
