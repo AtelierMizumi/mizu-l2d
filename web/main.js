@@ -470,10 +470,11 @@ function watchActing(now) {
         : now - acting.t0 > 8000; // it never loaded
     if (!over) return;
     // the library refuses a group that is still current (touch_idleN as the new idle)
-    if (current === StateManager.currentIdleGroup) mm.state.complete();
+    const sameAsIdle = acting.group === StateManager.currentIdleGroup;
+    if (sameAsIdle) mm.state.complete();
     acting = null;
     game?.finish();
-    if (mm.state.currentGroup !== StateManager.currentIdleGroup || current === mm.state.currentGroup) {
+    if (sameAsIdle || mm.state.currentGroup !== StateManager.currentIdleGroup) {
         model.motion(StateManager.currentIdleGroup, undefined, 3);
     }
     preloadStale = true;
@@ -486,12 +487,14 @@ function motionProgress(now) {
     const current = mm.state.currentGroup;
     if (current === undefined) return null;
     if (playingClock?.group !== current) playingClock = { group: current, t0: now };
-    const length = mm.__mizuDurations?.[current];
+    const length = mm.__mizuLengths?.[current];
     if (!(length > 0)) return null;
     // animator state names: idle, idle1, idle2...
     const name = current === StateManager.currentIdleGroup && acting?.group !== current
         ? 'idle' + (StateManager.currentState || '') : current.toLowerCase();
-    return { group: name, normalized: ((now - playingClock.t0) / length) % 1 };
+    const t = (now - playingClock.t0) / length;
+    // an action plays once, so it stays at its end; an idle loops
+    return { group: name, normalized: acting?.group === current ? Math.min(1, t) : t % 1 };
 }
 
 function stepGame(now, dtMs) {
@@ -599,6 +602,7 @@ function applyMotionLoopPolicy(m, animatorFades) {
     const mm = m.internalModel.motionManager;
     if (!mm || mm.__mizuLoopPolicy) return;
     mm.__mizuDurations = {};
+    mm.__mizuLengths = {}; // without the fades: animationPlay rates
     const origCreate = mm.createMotion.bind(mm);
     mm.createMotion = async (file, group, index) => {
         const motion = await origCreate(file, group, index);
@@ -609,6 +613,7 @@ function applyMotionLoopPolicy(m, animatorFades) {
                 ?? 0) * 1000
                 + ((motion._fadeInSeconds ?? 0) + (motion._fadeOutSeconds ?? 0)) * 1000;
             mm.__mizuDurations[group] = d;
+            mm.__mizuLengths[group] = (motion._loopDurationSeconds ?? motion._motionData?.duration ?? 0) * 1000;
             if (!LOOPING_GROUP.test(group)) {
                 if (typeof motion.setLoop === 'function') motion.setLoop(false);
                 else motion.isLoop = false;
@@ -1540,7 +1545,7 @@ function setupPointerEvents() {
         const p = canvasPoint(e);
         pointerGlobal.copyFrom(p);
         hoverStale = true;
-        if (model && gazeFollowEnabled) {
+        if (model && gazeFollowEnabled && !game?.ignoresGaze()) {
             model.focus(e.clientX, e.clientY);
         }
         game?.move(p.x, window.innerHeight - p.y);

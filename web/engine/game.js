@@ -627,6 +627,8 @@
                 z.firstDown = !z.wasActive && z.active;
                 z.firstUp = z.wasActive && !z.active;
                 z.wasActive = z.active;
+                // a release ends the hold even when a cooldown skips the trigger
+                if (z.firstUp) setAble(z, false);
                 updateTrigger(z, dt, motion);
                 updateFlag(z);
                 updateDrag(z);
@@ -734,7 +736,14 @@
             },
             // head, body, special and the menus: P TriggerAction
             play: (action) => playAction(action, false),
-            allowed: (action) => allowed(action) && !playing,
+            allowed: (action) => playable(action) && !playing,
+            // the model does not follow the pointer (react_condition, ignore_react)
+            ignoresGaze: () => zones.some(z => {
+                if (z.active && z.data.ignoreReact) return true;
+                const { idleOn, idleOff } = z.data.reactCondition || {};
+                if (idleOff?.length) return idleOff.includes(idleIndex);
+                return Boolean(idleOn?.length) && !idleOn.includes(idleIndex);
+            }),
             // the viewer's own menus play anything, as the game's skin viewer does
             force(action) {
                 if (!host.play(action)) return false;

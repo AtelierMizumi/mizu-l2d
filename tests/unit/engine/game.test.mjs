@@ -277,3 +277,29 @@ test('live2dextend: a board click marks the cell and the game takes another', ()
     assert.equal(values.filter(v => v === -1).length, 1);
     assert.equal(t.game.hint(t.game.zones[0]), null);
 });
+
+test('a release inside a cooldown still ends the hold', () => {
+    const t = setup([click('A', 'a'), { part: '', param: 'W', range: [0, 1], limitTime: 1,
+        trigger: { type: 10, action: 'idle', triggerName: 'idle', triggerIndex: 0, triggerRate: 0.5 } }]);
+    t.game.press('A', 0, 0);
+    t.run(40);
+    t.game.step(20, { motion: { group: 'idle', normalized: 0.9 } });
+    t.game.release(0, 0);
+    t.run(1500);
+    assert.deepEqual(t.game.state().enable, []);
+    t.tap('A');
+    assert.ok(t.log.includes('a'));
+});
+
+test('D updateStateData: reactCondition and a held ignoreReact zone stop the gaze', () => {
+    const t = setup([click('A', 'a', { idle: 1 }), click('B', 'b', { reactCondition: { idleOn: [0] } }),
+        click('C', 'c', { ignoreReact: true })]);
+    assert.equal(t.game.ignoresGaze(), false);
+    t.game.press('C', 0, 0);
+    assert.equal(t.game.ignoresGaze(), true);
+    t.game.release(500, 0);
+    t.run(40);
+    assert.equal(t.game.ignoresGaze(), false);
+    t.tap('A');
+    assert.equal(t.game.ignoresGaze(), true);
+});
