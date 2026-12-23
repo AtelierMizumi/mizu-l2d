@@ -650,7 +650,11 @@
             if ((z.offsetX || z.offsetY) && (z.param || z.type !== null)) return 'drag';
             if (z.type === null) return null;
             const t = z.trigger;
+            const idle = z.data.idle;
+            const samePose = !z.data.repeatFlag
+                && (Array.isArray(idle) ? idle.length === 1 && idle[0] === idleIndex : idle === idleIndex);
             if (HOLD_TYPES.has(z.type)) {
+                if (samePose) return null;
                 const steps = z.type === 3 ? (t.actionList ?? []) : null;
                 if (steps) return !playing && steps.some(s => [].concat(s.action).some(playable)) ? 'hold' : null;
                 return 'hold';
@@ -667,15 +671,11 @@
             }
             const step = Array.isArray(t.actionList) ? t.actionList[z.listIndex - 1] : null;
             const action = step ? step.action : t.action;
-            const idle = z.data.idle;
-            const same = Array.isArray(idle) ? idle.length === 1 && idle[0] === idleIndex : idle === idleIndex;
-            if (num(idle) !== null || Array.isArray(idle)) {
-                if (same && !z.data.repeatFlag) return null;
-            }
+            if (samePose) return null;
             if ([].concat(action ?? []).some(playable)) return 'click';
             // no action of its own that may play: anything else it changes?
             const target = step ? step.target : t.target;
-            if (num(target) !== null && target !== z.target) return 'click';
+            if (z.param && num(target) !== null && target !== z.target) return 'click';
             if (z.relations.some(r => r.data.type === 103)) return 'click';
             if (z.type !== 6 && zones.some(o => o.data.listener?.type === LISTEN.click
                 && (o.data.listener.change ?? []).some(c => has(c.keys, z.part)

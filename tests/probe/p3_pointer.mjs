@@ -12,7 +12,7 @@ const POINT = (wanted) => `(() => { for (const h of __mizu.hotspots.filter(h => 
     const c = new PIXI.Point(b.x + b.w / 2, b.y + b.h / 2);
     __mizu.model.internalModel.localTransform.apply(c, c); __mizu.model.toGlobal(c, c);
     if (findHotspotAtPoint(c) === h && c.x >= 0 && c.y >= 0 && c.x < innerWidth && c.y < innerHeight)
-        return { x: c.x, y: c.y, action: h.action, param: h.zone?.param, vertical: h.zone?.dragDirect === 2 || h.zone?.mode === 2 }; }
+        return { x: c.x, y: c.y, action: h.action, param: h.zone?.param, vertical: Boolean(h.zone?.offsetY && !h.zone?.offsetX) }; }
     return null; })()`;
 
 await withPage('gaoxiong_7', async (page) => {
@@ -26,7 +26,7 @@ await withPage('gaoxiong_7', async (page) => {
 await withPage('yuekechengii_3', async (page) => {
     await sleep(600);
     const p = await page.evaluate(POINT('h => h.zone?.param'));
-    const at = (d) => (p.vertical ? [p.x, p.y + d] : [p.x + d, p.y]).join(', ');
+    const at = (d) => (p.vertical ? [p.x, p.y - d] : [p.x + d, p.y]).join(', ');
     const drag = async (last) => {
         await page.evaluate(`window.mizu.pointer('down', ${at(0)})`);
         for (let d = 10; d <= 120; d += 10) {
@@ -39,7 +39,7 @@ await withPage('yuekechengii_3', async (page) => {
     const value = await page.evaluate(`__mizu.paramSnapshot?.[${JSON.stringify(p.param)}]`);
     check(Math.abs(value ?? 0) > 0.001, `dragging moves ${p.param} (${value})`);
     await drag('cancel');
-    check(await page.evaluate('paramDragZone === null && pendingParam === null && press === null'), 'a cancelled press holds nothing');
+    check(await page.evaluate('pressed === null && press === null'), 'a cancelled press holds nothing');
 });
 console.log(pass ? '\nPASS host pointer API' : '\nFAIL host pointer API');
 process.exit(pass ? 0 : 1);

@@ -27,7 +27,8 @@ const res = await withPage('gaoxiong_7', async (page) => {
             prefab: st.prefab,
             engineZones: st.engineZones,
             engineTotal: window.__mizu.engine ? window.__mizu.engine.zones.length : 0,
-            state: st.engine ? st.engine.state : null,
+            state: st.engine ? st.engine.idleIndex : null,
+            playing: st.engine?.playing,
             paramSnapshot: window.__mizu.paramSnapshot,
             lastTap: st.lastTap,
         };
@@ -49,9 +50,9 @@ if (res.check.state !== 0) {
     pass = false;
     console.log(`FAIL: expected state 0, got ${res.check.state}`);
 }
-if (res.check.paramSnapshot !== null && Object.keys(res.check.paramSnapshot).length > 0) {
+if (res.check.playing !== false) {
     pass = false;
-    console.log(`FAIL: expected clean paramSnapshot after switch, got`, res.check.paramSnapshot);
+    console.log(`FAIL: the new model starts with an action still playing`);
 }
 
 if (pass) {

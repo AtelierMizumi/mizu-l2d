@@ -75,8 +75,10 @@ function apply(s, [index, kind, direction]) {
     s.game.press(zone.part, 0, 0);
     if (kind === 'drag') {
         s.game.move(far, far);
-        s.step(2500);
-        held = full(s.game) !== before; // a drag may spring back on release
+        for (let t = 0; t < 2500; t += 50) { // a drag may fire and spring back at once
+            s.step(50);
+            held ||= full(s.game) !== before;
+        }
     } else if (kind === 'hold') {
         s.step(9000);
     } else {

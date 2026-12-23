@@ -248,3 +248,13 @@ test('two zones on one parameter: the one used last decides its value', () => {
     assert.equal(t.value('P'), 3);
     assert.equal(t.game.values().filter(v => v.name === 'P').length, 1);
 });
+
+test('a hold zone leading to the pose already held is not hinted', () => {
+    const t = setup([{ part: 'H', param: 'empty', range: [0, 1], idle: 0, trigger: { type: 3, actionList: [{ action: 'a', time: 1 }] } }]);
+    assert.equal(t.game.hint(t.game.zones[0]), null);
+});
+
+test('a target on a zone without a parameter changes nothing, so no hint', () => {
+    const t = setup([{ part: 'C', param: 'empty', range: [0, 5], trigger: { type: 2, circle: true, target: 5 } }]);
+    assert.equal(t.game.hint(t.game.zones[0]), null);
+});
