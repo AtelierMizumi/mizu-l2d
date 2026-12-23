@@ -21,6 +21,7 @@ function setup(drags, { motions = null, params = {} } = {}) {
         play: (a) => { if (motions && !motions.includes(a)) return false; log.push(a); return true; },
         setIdle: (n) => idles.push(n),
         getParam: (n) => params[n] ?? 0,
+        has: (a) => !motions || motions.includes(a),
     };
     const game = createGame({ drags, host });
     const run = (ms) => { for (let t = 0; t < ms; t += 20) game.step(20); };
@@ -211,4 +212,32 @@ test('a menu play ignores the lists but still locks the model until it ends', ()
     assert.equal(t.game.force('m'), true);
     t.tap('B');
     assert.deepEqual(t.log, ['a', 'm']);
+});
+
+test('D checkClickAction: while playing, a focus zone is hinted only for the action it names', () => {
+    const t = setup([click('A', 'a'), click('B', 'b', { ignoreAction: false, trigger: { type: 2, action: 'b', focus: 1 } })]);
+    t.tap('A');
+    t.run(250);
+    assert.equal(t.game.hint(t.game.zones[1]), null);
+});
+
+test('a zone whose motion the model lacks is not hinted', () => {
+    const t = setup([click('A', 'nope'), click('M', 'main_9')], { motions: ['idle', 'main_3'] });
+    assert.equal(t.game.hint(t.game.zones[0]), null);
+    assert.equal(t.game.hint(t.game.zones[1]), 'click'); // main_* falls back to main_3
+});
+
+test('holding one zone does not hide the other hints', () => {
+    const t = setup([click('A', 'a'), click('B', 'b')]);
+    t.game.press('A', 0, 0);
+    assert.equal(t.game.hint(t.game.zones[1]), 'click');
+});
+
+test('two zones on one parameter: the one used last decides its value', () => {
+    const t = setup([click('A', 'a', { param: 'P', range: [0, 5], trigger: { type: 2, action: 'a', target: 3 } }),
+        click('B', 'b', { param: 'P', range: [0, 5] })]);
+    t.tap('A');
+    t.run(500);
+    assert.equal(t.value('P'), 3);
+    assert.equal(t.game.values().filter(v => v.name === 'P').length, 1);
 });

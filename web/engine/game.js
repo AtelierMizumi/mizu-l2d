@@ -60,7 +60,7 @@
         Object.assign(z, {
             value: z.start, target: z.start, from: z.start, out: z.start,
             smoothTime: z.smooth, elapsed: 0,
-            active: false, wasActive: false, firstDown: false, firstUp: false,
+            stamp: 0, active: false, wasActive: false, firstDown: false, firstUp: false,
             downX: 0, downY: 0, downAt: 0, upX: 0, upY: 0, upAt: 0, heldFor: 0,
             offX: z.start, offY: z.start, offTargetX: z.start, offTargetY: z.start,
             cooldown: 0, triggered: false, listIndex: 1, able: false, extend: false,
@@ -81,6 +81,7 @@
         let ignore = [];
         let able = false;
         let enableBeforeHold = [];
+        let writes = 0; // orders the zones that share a parameter
         let held = []; // zones under the pointer
         const pointer = { x: 0, y: 0 };
         let result = null; // tic-tac-toe: true player won, false AI won
@@ -123,14 +124,25 @@
             }
         }
 
+        // the zone that wrote a shared parameter last (the later one by default)
+        function owners() {
+            const byName = new Map();
+            for (const z of zones) {
+                if (!z.param || z.comOff) continue;
+                const other = byName.get(z.param);
+                if (!other || z.stamp >= other.stamp) byName.set(z.param, z);
+            }
+            return byName;
+        }
+
         function paramValue(name) {
-            const owner = zones.find(z => z.param === name);
+            const owner = owners().get(name);
             return owner ? owner.value : (num(host.getParam(name)) ?? 0);
         }
 
         // ---------- playing ----------
         // P slot15: may this action play, the running one aside?
-        function allowed(action) {
+        function allowed(action, list = enable) {
             if (!action) return false;
             if (action === 'idle') return true;
             if ((action === 'change_in' || action === 'change_out') && idleIndex !== 0) return false;
@@ -143,7 +155,7 @@
                 if (has(z.data.ignore, action)) return false;
                 if (has(z.data.enable, action)) return true;
             }
-            if (enable.length && !enable.includes(action)) return false;
+            if (list.length && !list.includes(action)) return false;
             return !ignore.includes(action);
         }
 
@@ -289,6 +301,7 @@
 
         // ---------- parameters ----------
         function setTarget(z, v) {
+            if (v !== z.target) z.stamp = ++writes;
             z.elapsed = 0;
             z.from = z.target;
             z.target = v;
@@ -625,6 +638,11 @@
         }
 
         // ---------- what a hint may promise ----------
+        const has_ = (action) => !host.has || host.has(action)
+            || (action.startsWith('main_') && host.has('main_3'));
+        // a press holds every action off; a hint is about the model at rest
+        const playable = (action) => Boolean(action) && allowed(action, able ? enableBeforeHold : enable) && has_(action);
+
         function hint(z) {
             if (!z.part || z.type === null) return null;
             if (z.data.ignoreAction && playing) return null;
@@ -632,13 +650,14 @@
             const t = z.trigger;
             if (HOLD_TYPES.has(z.type)) {
                 const steps = z.type === 3 ? (t.actionList ?? []) : null;
-                if (steps) return !playing && steps.some(s => [].concat(s.action).some(allowed)) ? 'hold' : null;
+                if (steps) return !playing && steps.some(s => [].concat(s.action).some(playable)) ? 'hold' : null;
                 return 'hold';
             }
             if (!CLICK_TYPES.has(z.type)) return null;
             if (z.type === 15) return z.target === 0 ? 'click' : null;
             const focus = t.focus === 1;
-            if (playing && !focus) return null;
+            // checkClickAction: a focus zone cuts only the action it names
+            if (playing && (!focus || (!t.down && actionName !== t.action))) return null;
             if (z.type === 9 && !(Math.abs(t.num - paramValue(t.parameter)) <= 0.05)) return null;
             if (z.type === 11) {
                 const v = paramValue(t.parameter || z.param);
@@ -651,7 +670,7 @@
             if (num(idle) !== null || Array.isArray(idle)) {
                 if (same && !z.data.repeatFlag) return null;
             }
-            if ([].concat(action ?? []).some(allowed)) return 'click';
+            if ([].concat(action ?? []).some(playable)) return 'click';
             // no action of its own that may play: anything else it changes?
             const target = step ? step.target : t.target;
             if (num(target) !== null && target !== z.target) return 'click';
@@ -716,8 +735,9 @@
             setIdle: (index) => changeIdle(index),
             values() {
                 const out = [];
+                const owner = owners();
                 for (const z of zones) {
-                    if (z.param && !z.comOff) out.push({ name: z.param, value: z.out, mode: z.mode });
+                    if (owner.get(z.param) === z) out.push({ name: z.param, value: z.out, mode: z.mode });
                     for (const rel of z.relations) {
                         if (rel.enable) out.push({ name: rel.data.name, value: rel.value, mode: rel.data.mode ?? z.mode });
                     }

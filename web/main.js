@@ -466,12 +466,14 @@ function watchActing(now) {
         acting.t0 = now;
     }
     const over = acting.started
-        ? current !== acting.group || (length > 0 && now - acting.t0 > length)
+        ? current !== acting.group || now - acting.t0 > (length > 0 ? length : 20000) // never stay locked
         : now - acting.t0 > 8000; // it never loaded
     if (!over) return;
+    // the library refuses a group that is still current (touch_idleN as the new idle)
+    if (current === StateManager.currentIdleGroup) mm.state.complete();
     acting = null;
     game?.finish();
-    if (mm.state.currentGroup !== StateManager.currentIdleGroup) {
+    if (mm.state.currentGroup !== StateManager.currentIdleGroup || current === mm.state.currentGroup) {
         model.motion(StateManager.currentIdleGroup, undefined, 3);
     }
     preloadStale = true;
@@ -487,7 +489,7 @@ function motionProgress(now) {
     const length = mm.__mizuDurations?.[current];
     if (!(length > 0)) return null;
     // animator state names: idle, idle1, idle2...
-    const name = current === StateManager.currentIdleGroup
+    const name = current === StateManager.currentIdleGroup && acting?.group !== current
         ? 'idle' + (StateManager.currentState || '') : current.toLowerCase();
     return { group: name, normalized: ((now - playingClock.t0) / length) % 1 };
 }
@@ -513,7 +515,10 @@ function clickDirect(h) {
 function setupInteractionEngine(skins) {
     game = window.MizuEngine.createGame({
         drags: skins?.drags ?? [],
-        host: { play: hostPlay, setIdle: hostSetIdle, getParam: readParam },
+        host: {
+            play: hostPlay, setIdle: hostSetIdle, getParam: readParam,
+            has: (action) => action === 'idle' || motionGroupOf(action) !== undefined,
+        },
     });
     model.internalModel.on('beforeModelUpdate', writeGameParams);
     window.__mizu.engine = {
