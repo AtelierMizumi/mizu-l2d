@@ -41,6 +41,9 @@ One pure module, `web/engine/game.js`: `createGame({ drags, host })`. No PIXI, D
 - Hit testing is the viewer's mesh test: the game's lives in C# and is not readable. So is the end of a motion.
 - No gyroscope: gyro parameters stay at 0.
 - A zone gets a hint only if using it now would do something.
+- Zones sharing one parameter (11 skins): the one used last writes it. The game's component order is not readable.
+- A zone that clicks and drags is hinted as a click while it can fire, as a drag otherwise.
+- `offsetCircle` dragging (one zone) and saved state per skin are not done.
 - The viewer's ▶ hint and "tap empty space to advance" are removed: the game has neither.
 
 ## Unknown until compared with the game

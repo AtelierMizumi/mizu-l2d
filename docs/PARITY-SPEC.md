@@ -6,7 +6,7 @@ Reference behavior: https://azurlane.nagami.moe/live2d-viewer — compare side-b
 
 ## Decisions locked by the owner (2026-10-31)
 
-1. ~~While an animation + its voice are running, further interaction clicks are ignored (game-accurate / nagami behavior). Only trigger-type-6 drags pass through a pose lock.~~ **Replaced by the owner on 2026-12-23:** a click during an animation switches to the new one at once, and a zone that can only be clicked fires on the press. This leaves the game's timing on purpose (see P0-2).
+1. Behave like the game (owner, 2026-12-23, second decision that day): while an action plays, other actions are refused unless the zone has `focus`. The rules are in [GAME-LOGIC.md](GAME-LOGIC.md). This replaces the same day's "a click switches at once", which was wrong.
 2. Interaction engine rewrite targets **full 1:1 coverage of all 16 trigger types** found in `drags[]` data (including the one-skin tic-tac-toe minigame).
 3. **No Censored/_hx mode** (out of scope).
 4. **Spine viewer is in scope** as its own phase (the real "missing skins" gap — see BUG-6).
@@ -15,7 +15,7 @@ Reference behavior: https://azurlane.nagami.moe/live2d-viewer — compare side-b
 
 - Engine-general only: every interaction fix lives in the shared engine layer so ALL skins benefit. **No per-skin hardcoding** (existing Gaoxiong/Takao hacks are removed or generalized).
 - Surgical diffs; match existing code style; comments only for non-obvious constraints.
-- Only a click cuts a running animation + voice short. Idle chatter, hold and drag triggers wait for it.
+- Nothing cuts a running action except a zone the game's data marks `focus`. Idle chatter waits for animation and voice.
 - Hold-pose states hold: a skin that must stand still stays in its pose until the game's own revert condition (`revertIdle`, `reactCondition`, Reset Pose).
 - Method for every bug: reproduce in browser → verify root cause → fix → re-verify in browser, keeping screenshot/console evidence. Side-by-side compare with nagami whenever behavior is in doubt.
 
@@ -92,23 +92,14 @@ Hotspot bounds computed every tick whenever hotspots exist (or lazily on pointer
 - **AC-1.3** Fresh load, tips off (default), accepts zone clicks immediately.
 - **AC-1.4** (2026-12-23) A click tests the zone's own triangles. The visible zone drawn on top wins; beside every zone, the nearest within 12 px. A mesh hidden in the current pose is not hit, and neither is an entry with nothing to answer (no action, parameter or relation). Of several entries on one mesh, the one that may fire now wins. Zones are read only after the pointer moved, at most once per frame.
 
-### P0-2 — Clicks that answer + data-driven cooldown (fixes BUG-2)
+### P0-2 — Clicks behave as in the game (fixes BUG-2)
 
-Rewritten on 2026-12-23 (owner decision 1). Click types are 2, 6, 9, 11 and 15.
+Rewritten on 2026-12-23. The rules, their source lines and the deliberate differences are in [GAME-LOGIC.md](GAME-LOGIC.md); `web/engine/game.js` is the only place that decides.
 
-- A zone with only a click fires on the press. A zone that can also be dragged (own `param`, or relations 101/102) fires on the release, when the pointer moved less than 30 units in less than 500 ms.
-- A click while a non-idle motion plays or its voice is inside its window cuts both: silence and no bubble, then the state change the running action still owed (`revertIdle`, parts hidden by `removeComList`), then the new motion with its own fade in. The old motion keeps moving until the new one is loaded.
-- `ignore`, `ignoreAction`, `reactCondition` are judged as if the running motion had just ended: in the pose it leads to, with that pose's idle playing. An `enable` list also accepts the motion being cut. A click that may not fire, or has nothing to play, cuts nothing.
-- Parameters that the cut motion was moving and the new one does not drive ease to the value the cut motion would have ended on (300 ms). Parts return to their defaults.
-- Cooldown comes from `drags[].limitTime` (fallback 1 s only when absent), and is at least 250 ms per zone, so a double click is one click.
-- Head, body, special, ▶ and ↺ follow the same policy. A tap beside every zone advances a held sequence like ▶; at rest it only says a line, and never cuts one.
-- Hold and drag triggers (1, 3, 4, 7, 8) keep the game's gate: they do nothing while a motion or its voice runs. A long press never also fires a click.
-
-- **AC-2.1** A click on another zone during a motion fires that zone, and its motion starts. 100 random clicks: the model then rests within the longest motion's length, with engine, page and library in the same pose.
-- **AC-2.2** At most one voice plays at any time.
-- **AC-2.3** Cooldown from data: a 1 s entry is blocked at 999 ms and allowed at 1000 ms; a 0.1 s entry is blocked at 150 ms and allowed at 250 ms.
-- **AC-2.4** No timer-driven state yank: no setTimeout forced idle on the interaction path (grep + behavioral probe).
-- **AC-2.5** Voice gating capped (dialogue bubble duration) so a stuck audio element cannot hold back drag triggers or chatter permanently.
+- **AC-2.1** A hinted zone does something when used (`scripts/sweep-interactions.mjs`, `tests/probe/p0_busy.mjs`).
+- **AC-2.2** While an action plays, no hint promises a zone that would be refused.
+- **AC-2.3** The action ends and the model takes clicks again; no pose is left without a usable zone.
+- **AC-2.4** Cooldown from data: `limitTime`, 1 s when absent, 0.2 s for every zone when any action starts.
 
 ### P0-3 — Dialogue mapping (fixes BUG-5)
 

@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-23
 Last agent: Claude (branch feat/v3-interaction, from master: clicks that answer, part opacity, preload, exact hits, mirror input, 11 skins)
-Next unit: owner tries the branch on the desktop; then plan task 8, one day for the native renderer (needs the owner's go).
+Next unit: owner compares 2-3 skins with the real game (overlap priority, motion end, drag sensitivity), then tries the branch on the desktop; then plan task 8, one day for the native renderer (needs the owner's go).
 Owner decisions open: Spine viewer license posture (docs/SPINE-SPIKE.md — GO verdict, Spine Runtimes License has no personal-use exemption; runtime fetched-on-demand, never committed).
 Handover for continuation: **docs/superpowers/plans/2026-11-01-github-ci-release-showcase.md**, **docs/OPTIMIZATION-PLAN.md**, **docs/HANDOVER.md**, **docs/PARITY-SPEC.md**, **docs/PARITY-PLAN.md**, **docs/SPINE-SPIKE.md**.
 Test model (owner, 2026-10-30): **gaoxiong_7** replaces aersasi_3 (Alsace, broken) for all
@@ -10,6 +10,10 @@ tests and screenshots; the web viewer's default `?model=` is now gaoxiong_7. See
 Popup cross-check set (owner, 2026-10-31): antu_2 (Azuchi elevator — primary), benningdun_2, wuqi_3.
 
 ## Done (verified)
+- Interaction rules ported from the game's Lua (branch feat/v3-interaction, 2026-12-23, [docs/GAME-LOGIC.md](docs/GAME-LOGIC.md)).
+  `web/engine/game.js` replaces `triggers.js`, `state.js`, `params.js`; the "click switches at once" policy below is
+  gone. Cause of the dead hints: the old engine read a zone's `enable`/`ignore` as its own condition, while the game
+  installs them as global lists after the zone fires (gaoxiong_7 at rest: 51 of 76 zone hints were refused).
 - v3 interaction (branch feat/v3-interaction, 2026-12-23). Policy: PARITY-SPEC P0-1 (AC-1.4) and P0-2.
   - Clicks: a click-only zone fires on the press, one that can also be dragged on the release; a click during a
     motion cuts it at once and first applies the state change it still owed. `web/engine/{triggers,state}.js`.
