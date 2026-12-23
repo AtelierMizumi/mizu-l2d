@@ -1334,6 +1334,12 @@ function computeHotspotBounds(h) {
     return { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
 }
 
+// An entry without trigger or parameter can never answer, so it must not take a
+// click away from the zone behind it.
+function canAnswer(zone) {
+    return !zone || Boolean(zone.type !== null || zone.param || zone.relations.length);
+}
+
 const HIT_PAD_PX = 12; // how far beside a zone a click may land
 
 function canUse(h) {
@@ -1375,7 +1381,7 @@ function findHotspotAtPoint(canvasPt) {
     for (const h of hotspots) if (h.index >= 0) perMesh.set(h.index, (perMesh.get(h.index) ?? 0) + 1);
     const candidates = [];
     for (const h of hotspots) {
-        if (h.index < 0 || !isMeshShown(h.index)) continue;
+        if (h.index < 0 || !canAnswer(h.zone) || !isMeshShown(h.index)) continue;
         candidates.push({
             zone: h,
             order: drawables.renderOrders[h.index],
