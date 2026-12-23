@@ -97,8 +97,9 @@ Exists and works:
     82 motion groups incl. 44 `touch_idle` groups, physics, `animator.json`,
     `skins.json` with 66 drags) [counts checked 2026-10-29]
 - **Scripts**: `scripts/fetch-model.sh <name>` mirrors a model + its
-  interaction data from the nagami CDNs (primary asset source; MilkyLan repo
-  is interchangeable for moc/motions); `scripts/fetch-thirdparty.sh` fetches
+  interaction data from the nagami CDNs (the only asset source);
+  `scripts/refresh-catalog.py` updates the skin catalogue from the same place;
+  `scripts/fetch-thirdparty.sh` fetches
   Cubism Native SDK (only needed for the parked native path);
   `scripts/patch-cubism.sh` (native path only).
 - **Docs**: design research in dotfiles (see above), this PLAN, STATUS.md,
@@ -142,9 +143,6 @@ personal local use only):
 - Cubism Web Core (the exact build the site renders with):
   `https://azurlane.nagami.moe/live2dcubismcore.min.js` — mirror it locally;
   do not bundle a different version without re-verifying rendering.
-- Fallback asset mirror: `https://github.com/MilkyLan/AzurLane-Live2d`
-  (~53 GB repo — never clone fully; use `scripts/fetch-model.sh` or partial
-  clone).
 
 ## 4. Architecture (v2) — decisions already made
 

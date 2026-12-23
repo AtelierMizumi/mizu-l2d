@@ -89,7 +89,7 @@ Popup cross-check set (owner, 2026-10-31): antu_2 (Azuchi elevator — primary),
   damage discipline, IPC, ctl, config). Committed in the R0.1 baseline.
 - Native Cubism renderer built (SDK 5-r.3 + LINUX_GLES2 vendor patch);
   renders *something* but rest pose is exploded → parked (PLAN §9-P).
-- Assets mirrored: `~/.local/share/mizu/l2d/abeikelongbi_3` (MilkyLan),
+- Assets mirrored: `~/.local/share/mizu/l2d/abeikelongbi_3` (a mirror that is gone since),
   `~/.local/share/mizu/l2d/aersasi_3` (nagami CDN, 40 MB, full touch_idle
   set + animator.json + skins.json with 66 drags).
 - nagami.moe data layer reverse-engineered and documented (PLAN §5);

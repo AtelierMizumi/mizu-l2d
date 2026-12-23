@@ -17,7 +17,10 @@ What already exists (build on it, don't replace it):
   its output; the web picker and the shell model browser drive it today.
 - `web/data/l2d_mapping.json` + `l2d_index.json` — the full ship → skin →
   prefab catalog mirrored locally. **Gitignored on purpose** (SPEC §12);
-  everything below keeps that invariant.
+  everything below keeps that invariant. `scripts/refresh-catalog.py` updates
+  `l2d_mapping.json` from the source and merges `l2d_extra.json` (same shape, in
+  `~/.local/share/mizu/data/`): skins the CDN serves before its catalogue lists
+  them.
 
 ## Goal state
 
