@@ -43,7 +43,7 @@ test('P:324 an action is refused while another plays, and accepted after it ends
 
 test('P:324 a focus zone may cut the running action', () => {
     const t = setup([click('A', 'touch_idle1'), click('B', 'touch_idle2',
-        { ignoreAction: false, trigger: { type: 2, action: 'touch_idle2', focus: 1, down: 1 } })]);
+        { ignoreAction: false, trigger: { type: 2, action: 'touch_idle2', focus: true, down: true } })]);
     t.tap('A');
     t.run(250); // onListenerTrigger: any action start cools every zone 0.2 s
     t.tap('B');
@@ -95,7 +95,7 @@ test('P slot19: an empty action still applies its data', () => {
 });
 
 test('D checkClickAction: a release after 0.5 s or 30 px is not a click; down fires on press', () => {
-    const t = setup([click('A', 'a'), click('B', 'b', { trigger: { type: 2, action: 'b', down: 1 } })]);
+    const t = setup([click('A', 'a'), click('B', 'b', { trigger: { type: 2, action: 'b', down: true } })]);
     t.game.press('A', 0, 0); t.run(700); t.game.release(0, 0);
     t.run(20);
     t.game.press('A', 0, 0); t.run(40); t.game.release(50, 0);
@@ -222,7 +222,7 @@ test('a menu play ignores the lists but still locks the model until it ends', ()
 });
 
 test('D checkClickAction: while playing, a focus zone is hinted only for the action it names', () => {
-    const t = setup([click('A', 'a'), click('B', 'b', { ignoreAction: false, trigger: { type: 2, action: 'b', focus: 1 } })]);
+    const t = setup([click('A', 'a'), click('B', 'b', { ignoreAction: false, trigger: { type: 2, action: 'b', focus: true } })]);
     t.tap('A');
     t.run(250);
     assert.equal(t.game.hint(t.game.zones[1]), null);
@@ -308,4 +308,21 @@ test('a hold zone that can also be dragged is offered as a hold while it can fir
     const t = setup([{ part: 'H', param: 'P', range: [0, 1], offsetY: 100, limitTime: 1,
         trigger: { type: 3, actionList: [{ action: 'a', time: 1 }] } }]);
     assert.equal(t.game.hint(t.game.zones[0]), 'hold');
+});
+
+// skins.json writes these flags as booleans where the game's table has 1
+test('P EVENT_ACTION_APPLY: an idleFocus zone plays without locking the model', () => {
+    const t = setup([click('A', 'a', { idleFocus: true }), click('B', 'b')]);
+    t.tap('A');
+    assert.equal(t.game.state().playing, false);
+    t.run(300);
+    t.tap('B');
+    assert.deepEqual(t.log, ['a', 'b']);
+});
+
+test('D onEventCallback: targetFocus puts the parameter at its target at once', () => {
+    const t = setup([click('A', 'a', { param: 'P', range: [0, 10], smooth: 1, trigger: { type: 2, action: 'a', target: 10, targetFocus: true } })]);
+    t.game.press('A', 0, 0);
+    t.game.release(0, 0);
+    assert.equal(t.value('P'), 10);
 });

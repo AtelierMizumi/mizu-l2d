@@ -236,9 +236,9 @@
         function fire(z) {
             const t = z.trigger;
             let action;
-            let focus = t.focus === 1;
+            let focus = Boolean(t.focus);
             let target = t.target;
-            let targetFocus = t.targetFocus === 1;
+            let targetFocus = Boolean(t.targetFocus);
             if (t.action !== undefined && t.action !== null) {
                 action = pick(t.action);
                 if (t.circle && target === z.target) target = z.start;
@@ -248,9 +248,9 @@
             } else if (Array.isArray(t.actionList)) {
                 const step = t.actionList[z.listIndex - 1] ?? {};
                 action = pick(step.action);
-                if (step.focus !== 1 && t.focus) focus = t.focus === 1;
+                if (!step.focus && t.focus) focus = Boolean(t.focus);
                 target = step.target;
-                targetFocus = step.targetFocus === 1;
+                targetFocus = Boolean(step.targetFocus);
                 if (action) {
                     z.cooldown = z.limit;
                     z.triggered = true;
@@ -280,7 +280,7 @@
             if (focus) z.triggered = false;
 
             const empty = !action;
-            if (z.data.idleFocus === 1 && empty) {
+            if (z.data.idleFocus && empty) {
                 action = 'idle';
                 changeIdle(num(idle) ?? 0);
             }
@@ -290,7 +290,7 @@
             } else if (empty) {
                 applyActive(z);
             }
-            if (z.data.idleFocus === 1 || action === 'idle') setPlaying(false);
+            if (z.data.idleFocus || action === 'idle') setPlaying(false);
             return true;
         }
 
@@ -354,7 +354,7 @@
 
         // D checkClickAction. The game waits 0.1 s after the release; not here.
         function clicked(z) {
-            const focus = z.trigger.focus === 1;
+            const focus = Boolean(z.trigger.focus);
             if (z.firstDown) {
                 if (z.trigger.down) return focus || !playing;
                 setAble(z, true);
@@ -598,7 +598,7 @@
                     v = z.target;
                 }
                 if (v === null) v = z.target;
-                const goal = num(r.target) ?? fix(v, r.range ?? z.range, r.rangeAbs ? r.rangeAbs === 1 : z.rangeAbs,
+                const goal = num(r.target) ?? fix(v, r.range ?? z.range, r.rangeAbs === undefined ? z.rangeAbs : Boolean(r.rangeAbs),
                     r.dragDirect ?? z.direction);
                 const smooth = num(r.smooth) ?? z.smooth;
                 const k = smooth > 0 ? Math.min(1, dt / smooth) : 1;
@@ -671,7 +671,7 @@
             }
             if (!CLICK_TYPES.has(z.type)) return null;
             if (z.type === 15) return z.target === 0 ? 'click' : null;
-            const focus = t.focus === 1;
+            const focus = Boolean(t.focus);
             // checkClickAction: a focus zone cuts only the action it names
             if (playing && (!focus || (!t.down && actionName !== t.action))) return null;
             if (z.type === 9 && !(Math.abs(t.num - paramValue(t.parameter)) <= 0.05)) return null;
