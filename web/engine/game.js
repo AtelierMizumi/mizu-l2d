@@ -733,6 +733,22 @@
                 return true;
             },
             setIdle: (index) => changeIdle(index),
+            snapshot() {
+                return structuredClone({
+                    s: [clock, idleIndex, playing, actionName, enable, ignore, able, enableBeforeHold, writes, result, pointer.x, pointer.y],
+                    z: zones.map(({ data, trigger, relations, ...rest }) => rest),
+                    r: zones.map(z => z.relations.map(({ data, ...rest }) => rest)),
+                });
+            },
+            restore(saved) {
+                const c = structuredClone(saved);
+                [clock, idleIndex, playing, actionName, enable, ignore, able, enableBeforeHold, writes, result, pointer.x, pointer.y] = c.s;
+                held = [];
+                zones.forEach((z, i) => {
+                    Object.assign(z, c.z[i]);
+                    z.relations.forEach((rel, j) => Object.assign(rel, c.r[i][j]));
+                });
+            },
             values() {
                 const out = [];
                 const owner = owners();
