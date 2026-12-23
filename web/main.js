@@ -994,6 +994,28 @@ function easeOutBack(p) {
 }
 
 
+// Part ids and motion names come from downloaded model files, so labels are
+// always set as text.
+function textElement(tag, className, ...content) {
+    const el = document.createElement(tag);
+    el.className = className;
+    el.append(...content); // strings become text nodes
+    return el;
+}
+
+function menuButton({ icon, title, sub, tag, active = false }, onClick) {
+    const btn = textElement('button', `costume-item-btn${active ? ' active' : ''}`,
+        textElement('div', 'costume-left',
+            textElement('span', 'costume-icon', icon),
+            textElement('div', 'costume-info',
+                textElement('span', 'costume-title', title),
+                textElement('span', 'costume-sub', sub))),
+        textElement('span', 'costume-tag', tag));
+    btn.type = 'button';
+    btn.addEventListener('click', onClick);
+    return btn;
+}
+
 const PropManager = {
     isOpen: false,
     activeExpression: null,
@@ -1119,12 +1141,12 @@ const PropManager = {
     renderExpressions() {
         const grid = document.getElementById('expression-grid');
         if (!grid) return;
-        grid.innerHTML = '';
+        grid.replaceChildren();
         for (const exp of this.expressions) {
-            const btn = document.createElement('button');
-            btn.className = `exp-btn ${this.activeExpression === exp.id ? 'active' : ''}`;
+            const btn = textElement('button', `exp-btn ${this.activeExpression === exp.id ? 'active' : ''}`,
+                textElement('span', 'exp-emoji', exp.icon),
+                textElement('span', 'exp-label', currentLang === 'vi' ? exp.vi : exp.en));
             btn.type = 'button';
-            btn.innerHTML = `<span class="exp-emoji">${exp.icon}</span><span class="exp-label">${currentLang === 'vi' ? exp.vi : exp.en}</span>`;
             btn.addEventListener('click', () => {
                 this.setExpression(exp.id);
             });
@@ -1135,8 +1157,8 @@ const PropManager = {
     renderCostumes() {
         const list = document.getElementById('costume-list');
         if (!list || !model) return;
-        list.innerHTML = '';
-        
+        list.replaceChildren();
+
         const cm = model.internalModel?.coreModel;
         const motions = model.internalModel?.settings?.motions || {};
         const motionKeys = Object.keys(motions);
@@ -1171,23 +1193,9 @@ const PropManager = {
         }
 
         for (const p of poses) {
-            const btn = document.createElement('button');
-            btn.className = 'costume-item-btn';
-            btn.type = 'button';
-            btn.innerHTML = `
-                <div class="costume-left">
-                    <span class="costume-icon">${p.icon}</span>
-                    <div class="costume-info">
-                        <span class="costume-title">${currentLang === 'vi' ? p.vi : p.en}</span>
-                        <span class="costume-sub">${p.act}</span>
-                    </div>
-                </div>
-                <span class="costume-tag">${p.tag}</span>
-            `;
-            btn.addEventListener('click', () => {
-                StateManager.playAction(p.act);
-            });
-            list.appendChild(btn);
+            list.append(menuButton({
+                icon: p.icon, title: currentLang === 'vi' ? p.vi : p.en, sub: p.act, tag: p.tag,
+            }, () => StateManager.playAction(p.act)));
         }
 
         // 2. Detachable Costumes, Accessories & Environment Props
@@ -1231,28 +1239,18 @@ const PropManager = {
                 const partIdx = parts.ids.indexOf(pt.partIds[0]);
                 const isVisible = partIdx >= 0 ? cm.getPartOpacityByIndex(partIdx) > 0.5 : true;
 
-                const btn = document.createElement('button');
-                btn.className = `costume-item-btn ${isVisible ? 'active' : ''}`;
-                btn.type = 'button';
-                btn.innerHTML = `
-                    <div class="costume-left">
-                        <span class="costume-icon">${pt.icon || '🪑'}</span>
-                        <div class="costume-info">
-                            <span class="costume-title">${currentLang === 'vi' ? pt.vi : pt.en}</span>
-                            <span class="costume-sub">${isVisible ? (currentLang === 'vi' ? 'Đang hiện' : 'Visible') : (currentLang === 'vi' ? 'Đã ẩn' : 'Hidden')}</span>
-                        </div>
-                    </div>
-                    <span class="costume-tag">${isVisible ? 'ON' : 'OFF'}</span>
-                `;
-                btn.addEventListener('click', () => {
-                    const newVis = !isVisible;
+                const stateLabel = isVisible ? ['Đang hiện', 'Visible'] : ['Đã ẩn', 'Hidden'];
+                list.append(menuButton({
+                    icon: pt.icon, title: currentLang === 'vi' ? pt.vi : pt.en,
+                    sub: stateLabel[currentLang === 'vi' ? 0 : 1],
+                    tag: isVisible ? 'ON' : 'OFF', active: isVisible,
+                }, () => {
                     for (const pid of pt.partIds) {
                         const idx = parts.ids.indexOf(pid);
-                        if (idx >= 0) cm.setPartOpacityByIndex(idx, newVis ? 1 : 0);
+                        if (idx >= 0) cm.setPartOpacityByIndex(idx, isVisible ? 0 : 1);
                     }
                     this.renderCostumes();
-                });
-                list.appendChild(btn);
+                }));
             }
         }
     },
