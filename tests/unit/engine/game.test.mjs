@@ -303,3 +303,9 @@ test('D updateStateData: reactCondition and a held ignoreReact zone stop the gaz
     t.tap('A');
     assert.equal(t.game.ignoresGaze(), true);
 });
+
+test('a hold zone that can also be dragged is offered as a hold while it can fire', () => {
+    const t = setup([{ part: 'H', param: 'P', range: [0, 1], offsetY: 100, limitTime: 1,
+        trigger: { type: 3, actionList: [{ action: 'a', time: 1 }] } }]);
+    assert.equal(t.game.hint(t.game.zones[0]), 'hold');
+});

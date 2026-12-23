@@ -652,8 +652,8 @@
             if (z.data.ignoreAction && playing) return null;
             const t = z.trigger;
             const drags = Boolean((z.offsetX || z.offsetY) && (z.param || z.type !== null));
-            const acts = CLICK_TYPES.has(z.type) && Boolean(t.action || t.actionList);
-            if (drags && !(acts && useHint(z) === 'click')) return 'drag';
+            const acts = (CLICK_TYPES.has(z.type) || HOLD_TYPES.has(z.type)) && Boolean(t.action || t.actionList);
+            if (drags && !(acts && useHint(z) !== null)) return 'drag';
             return z.type === null ? null : useHint(z);
         }
 

@@ -17,7 +17,7 @@ vm.runInThisContext(readFileSync(join(REPO, 'web/engine/game.js'), 'utf8'));
 const { createGame } = globalThis.MizuEngine;
 
 const MAX_STATES = 300;
-const BUDGET_MS = 6000; // per skin; drag-heavy skins have no small state space
+const BUDGET_MS = Number(process.env.SWEEP_BUDGET_MS) || 6000; // per skin; drag-heavy skins have no small state space
 const FAR = 3000; // px: past the end of any drag
 
 const read = (path) => { try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return null; } };
@@ -80,7 +80,10 @@ function apply(s, [index, kind, direction]) {
             held ||= full(s.game) !== before;
         }
     } else if (kind === 'hold') {
-        s.step(9000);
+        for (let t = 0; t < 9000; t += 1500) { // motions end while the pointer stays down
+            s.step(1500);
+            s.game.finish();
+        }
     } else {
         s.step(100);
     }
@@ -132,6 +135,8 @@ export function sweep(prefab) {
             const kind = s.game.hint(zone);
             if (kind === 'drag') ops.push([i, kind, 1], [i, kind, -1]);
             else if (kind) ops.push([i, kind, 0]);
+            if (kind === 'hold' && (zone.offsetX || zone.offsetY)) ops.push([i, 'drag', 1], [i, 'drag', -1]);
+            if (kind === 'drag' && zone.type === 3) ops.push([i, 'hold', 0]);
             if (kind === 'click' && (zone.offsetX || zone.offsetY)) ops.push([i, 'drag', 1], [i, 'drag', -1]);
         });
         const idle = s.game.state().idleIndex;
