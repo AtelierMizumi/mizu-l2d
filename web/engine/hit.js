@@ -79,7 +79,36 @@
         return closest ? closest.zone : null;
     }
 
+    // Where the hint of a mesh goes, both in the same coordinates as `view`
+    // ({x0, y0, x1, y1}): the centre of its box when that is on the mesh and in
+    // view, else the biggest triangle in view. null when nothing of it can be
+    // seen: the game parks the touch meshes of other poses far off the canvas.
+    function badgeAnchor(vertices, indices, view) {
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        for (let i = 0; i < vertices.length; i += 2) {
+            minX = Math.min(minX, vertices[i]); maxX = Math.max(maxX, vertices[i]);
+            minY = Math.min(minY, vertices[i + 1]); maxY = Math.max(maxY, vertices[i + 1]);
+        }
+        const seen = (x, y) => x >= view.x0 && x <= view.x1 && y >= view.y0 && y <= view.y1;
+        const x = (minX + maxX) / 2, y = (minY + maxY) / 2;
+        if (seen(x, y) && pointInMesh(x, y, vertices, indices)) return { x, y };
+        let best = null, area = 0;
+        for (let i = 0; i + 2 < indices.length; i += 3) {
+            const a = indices[i] * 2, b = indices[i + 1] * 2, c = indices[i + 2] * 2;
+            const size = Math.abs(cross(vertices[a], vertices[a + 1], vertices[b], vertices[b + 1],
+                vertices[c], vertices[c + 1]));
+            const cx = (vertices[a] + vertices[b] + vertices[c]) / 3;
+            const cy = (vertices[a + 1] + vertices[b + 1] + vertices[c + 1]) / 3;
+            if (size > area && seen(cx, cy)) {
+                area = size;
+                best = { x: cx, y: cy };
+            }
+        }
+        return best;
+    }
+
     root.MizuEngine = root.MizuEngine || {};
+    root.MizuEngine.badgeAnchor = badgeAnchor;
     root.MizuEngine.pointInMesh = pointInMesh;
     root.MizuEngine.pickZone = pickZone;
 })(typeof window !== 'undefined' ? window : globalThis);

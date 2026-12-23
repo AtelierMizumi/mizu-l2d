@@ -1314,8 +1314,24 @@ function isMeshShown(index) {
     return Live2DCubismCore.Utils.hasIsVisibleBit(d.dynamicFlags[index]) && d.opacities[index] > 0;
 }
 
-// Live mesh bbox of a hotspot in model space, for placing its badge; null when
-// it has no extent. Hit tests use the mesh itself (engine/hit.js).
+// Where a zone's hint goes on the screen, or null when its mesh is out of sight.
+function badgePosition(h, view) {
+    const internal = model.internalModel;
+    const vertices = internal.getDrawableVertices(h.index);
+    if (!vertices) return null;
+    const onScreen = new Float32Array(vertices.length);
+    for (let i = 0; i < vertices.length; i += 2) {
+        tempCenter.set(vertices[i], vertices[i + 1]);
+        internal.localTransform.apply(tempCenter, tempLocal);
+        model.toGlobal(tempLocal, tempGlobal);
+        onScreen[i] = tempGlobal.x;
+        onScreen[i + 1] = tempGlobal.y;
+    }
+    return window.MizuEngine.badgeAnchor(onScreen, internal.coreModel._model.drawables.indices[h.index], view);
+}
+
+// Live mesh bbox of a hotspot in model space; null when it has no extent. Hit
+// tests and badges use the mesh itself (engine/hit.js).
 function computeHotspotBounds(h) {
     if (!model || (h.index < 0 && !h.meshIndices)) return null;
     const internal = model.internalModel;
@@ -1448,46 +1464,29 @@ function updateHotspots() {
     // Determine blacklisted parts for the current idle pose from skins.json (if defined)
     const blacklisted = getIdleBlacklistedParts();
 
+    const view = { x0: 24, y0: 24, x1: window.innerWidth - 24, y1: window.innerHeight - 24 };
     for (const h of hotspots) {
-        h.isOffscreen = false;
         // a hint is a promise: only what would do something now is marked
         if (blacklisted.has(h.part) || !canUse(h) || (h.index >= 0 && !isMeshShown(h.index))) {
             h.badge.visible = false;
             continue;
         }
 
-        if (!h.isReset && (h.index >= 0 || h.meshIndices)) {
-            const b = computeHotspotBounds(h);
-            if (b) {
-                h.bounds = b;
-                tempCenter.set(b.x + b.w / 2, b.y + b.h / 2);
-                internal.localTransform.apply(tempCenter, tempLocal);
-                model.toGlobal(tempLocal, tempGlobal);
-
-                // Clamp into visible viewport so boundary parts don't incorrectly jump to the cushion
-                const cx = Math.max(35, Math.min(window.innerWidth - 35, tempGlobal.x));
-                const cy = Math.max(35, Math.min(window.innerHeight - 35, tempGlobal.y));
-                h.badge.position.set(cx, cy);
-                h.badge.visible = tipsOn;
-            } else {
-                h.isOffscreen = true;
-            }
-        }
-
-        if (h.isReset || h.isOffscreen) {
-            let ox = h.badgeOffset?.x;
-            let oy = h.badgeOffset?.y;
-            if (ox === undefined) {
-                ox = h.isReset ? -90 : 0;
-            }
-            if (oy === undefined) {
-                oy = h.isReset ? 25 : -80;
-            }
-            const targetX = Math.max(40, Math.min(window.innerWidth - 40, anchorX + ox));
-            const targetY = Math.max(40, Math.min(window.innerHeight - 40, anchorY + oy));
+        if (h.isReset) {
+            const targetX = Math.max(40, Math.min(window.innerWidth - 40, anchorX + h.badgeOffset.x));
+            const targetY = Math.max(40, Math.min(window.innerHeight - 40, anchorY + h.badgeOffset.y));
             h.badge.position.set(targetX, targetY);
-            h.badge.visible = tipsOn;
+        } else {
+            const at = badgePosition(h, view);
+            if (!at) {
+                h.badge.visible = false;
+                continue;
+            }
+            h.badge.position.set(at.x, at.y);
+            h.bounds = computeHotspotBounds(h) ?? h.bounds;
         }
+        h.badge.visible = tipsOn;
+        h.home = { x: h.badge.position.x, y: h.badge.position.y };
 
         const active = h === hoveredHotspot;
         const now = performance.now() / 1000;
@@ -1501,7 +1500,7 @@ function updateHotspots() {
     updateHotspotCounter();
 
     // Overlap prevention pass (Spring relaxation: ensures badges never stack)
-    const MIN_DIST = 38;
+    const MIN_DIST = 38, MAX_SHIFT = 40;
     for (let pass = 0; pass < 5; pass++) {
         for (let i = 0; i < hotspots.length; i++) {
             const b1 = hotspots[i].badge;
@@ -1523,6 +1522,15 @@ function updateHotspots() {
                     b2.position.y = Math.max(35, Math.min(window.innerHeight - 35, b2.position.y + shiftY));
                 }
             }
+        }
+    }
+    // stacked zones fan out, but none leaves what it marks
+    for (const h of hotspots) {
+        if (!h.badge?.visible) continue;
+        const dx = h.badge.position.x - h.home.x, dy = h.badge.position.y - h.home.y;
+        const moved = Math.hypot(dx, dy);
+        if (moved > MAX_SHIFT) {
+            h.badge.position.set(h.home.x + dx * MAX_SHIFT / moved, h.home.y + dy * MAX_SHIFT / moved);
         }
     }
 }
