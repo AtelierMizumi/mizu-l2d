@@ -1421,10 +1421,14 @@ function ensureBadges() {
     });
 }
 
-// Live mesh bbox of a hotspot in model space, or null when the drawable is
-// not currently visible. Normally refreshed per tick for badge positioning,
-// but hit-testing must never depend on the tips overlay, so findHotspotAtPoint
-// fills missing bounds lazily at click time.
+// Skins hide the touch meshes that a pose does not offer.
+function isMeshShown(index) {
+    const d = model.internalModel.coreModel._model.drawables;
+    return Live2DCubismCore.Utils.hasIsVisibleBit(d.dynamicFlags[index]) && d.opacities[index] > 0;
+}
+
+// Live mesh bbox of a hotspot in model space, for placing its badge; null when
+// it has no extent. Hit tests use the mesh itself (engine/hit.js).
 function computeHotspotBounds(h) {
     if (!model || (h.index < 0 && !h.meshIndices)) return null;
     const internal = model.internalModel;
@@ -1443,15 +1447,16 @@ function computeHotspotBounds(h) {
     return { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
 }
 
-// Find hotspot at canvas coordinates: checks visible badge speech bubble first,
-// then falls back to mesh bounds with generous hit padding.
+// Entries without action or parameter do nothing here, so they must not take a
+// click away from the zone behind them.
+function canAnswer(zone) {
+    return !zone || Boolean(zone.action || zone.param || zone.relations || zone.trigger?.actionList?.length);
+}
+
+const HIT_PAD_PX = 12; // how far beside a zone a click may land
+
+// Find hotspot at canvas coordinates: visible badges first, then the meshes.
 function findHotspotAtPoint(canvasPt) {
-    for (const h of hotspots) {
-        if (!h.bounds && (h.index >= 0 || h.meshIndices)) {
-            const b = computeHotspotBounds(h);
-            if (b) h.bounds = b;
-        }
-    }
     if (tipsOn) {
         for (const h of hotspots) {
             if (!h.badge || !h.badge.visible) continue;
@@ -1477,18 +1482,24 @@ function findHotspotAtPoint(canvasPt) {
             if (dist <= 40) return h;
         }
     }
-    const mPt = model.toModelPosition(canvasPt, tempModelPoint);
-    let best = null;
-    const PADDING = 28; // unified with badge radius 28 — Review Focus #4
+    const internal = model.internalModel;
+    const drawables = internal.coreModel._model.drawables;
+    const perMesh = new Map(); // several zones can sit on one mesh
+    for (const h of hotspots) if (h.index >= 0) perMesh.set(h.index, (perMesh.get(h.index) ?? 0) + 1);
+    const candidates = [];
     for (const h of hotspots) {
-        const b = h.bounds;
-        if (!b || b.w <= 0 || b.h <= 0) continue;
-        const pad = h.isProp ? 35 : PADDING;
-        if (mPt.x < b.x - pad || mPt.x > b.x + b.w + pad ||
-            mPt.y < b.y - pad || mPt.y > b.y + b.h + pad) continue;
-        if (!best || h.isProp || (b.w * b.h < best.bounds.w * best.bounds.h && !best.isProp)) best = h;
+        if (h.index < 0 || !canAnswer(h.zone) || !isMeshShown(h.index)) continue;
+        candidates.push({
+            zone: h,
+            order: drawables.renderOrders[h.index],
+            vertices: internal.getDrawableVertices(h.index),
+            indices: drawables.indices[h.index],
+            ready: perMesh.get(h.index) === 1 || !h.zone || engineTriggers.wouldFire(h.zone),
+        });
     }
-    return best;
+    const p = model.toModelPosition(canvasPt, tempModelPoint);
+    const pxPerUnit = Math.abs(model.worldTransform.a * internal.localTransform.a);
+    return window.MizuEngine.pickZone(p.x, p.y, candidates, HIT_PAD_PX / pxPerUnit);
 }
 
 let tipsTooltipEnabled = readStored('mizu_tooltip_enabled') !== false;
@@ -1540,11 +1551,11 @@ function updateHotspots() {
 
     // Determine blacklisted parts for the current idle pose from skins.json (if defined)
     const blacklisted = getIdleBlacklistedParts();
+    const busyNow = interactionBusy();
 
     for (const h of hotspots) {
         h.isOffscreen = false;
-        const busyNow = interactionBusy();
-        if (blacklisted.has(h.part)) {
+        if (blacklisted.has(h.part) || (h.index >= 0 && !isMeshShown(h.index))) {
             h.badge.visible = false;
             continue;
         }
@@ -1619,14 +1630,19 @@ function updateHotspots() {
             }
         }
     }
-
-    if (pointerGlobal.x >= 0 && !(press && press.dragging)) {
-        setHovered(findHotspotAtPoint(pointerGlobal));
-    }
 }
 
 const DRAG_THRESHOLD = 4;
 let press = null;
+let hoverStale = false; // the pointer moved since the last hover test
+
+// A hover test reads every zone, and a mouse can report several moves per
+// frame: the tick runs one test for all of them, and none at rest.
+function updateHover() {
+    if (!hoverStale || !model) return;
+    hoverStale = false;
+    if (!press?.dragging) setHovered(findHotspotAtPoint(pointerGlobal));
+}
 
 function canvasPoint(e) {
     const r = app.view.getBoundingClientRect();
@@ -1639,6 +1655,7 @@ function setupPointerEvents() {
         touchActivity();
         const p = canvasPoint(e);
         pointerGlobal.copyFrom(p);
+        hoverStale = true;
         if (model && gazeFollowEnabled) {
             model.focus(e.clientX, e.clientY);
         }
@@ -1654,12 +1671,7 @@ function setupPointerEvents() {
             engineParams.onDragMove(paramDragZone, p.x, p.y, now - paramDragLastT);
             paramDragLastT = now;
         }
-        if (placementLocked) {
-            const h = findHotspotAtPoint(p);
-            setHovered(h);
-            return;
-        }
-        if (!press || !model) return;
+        if (placementLocked || !press || !model) return;
         if (!press.dragging) {
             if (Math.hypot(p.x - press.start.x, p.y - press.start.y) <= DRAG_THRESHOLD) return;
             press.dragging = true;
@@ -2239,6 +2251,8 @@ function tick() {
         updateHotspots();
         tHotspots = performance.now() - tHotspotsStart;
     }
+
+    updateHover();
 
     // 5. Rolling average telemetry (exponential smoothing)
     const totalTick = performance.now() - t0;

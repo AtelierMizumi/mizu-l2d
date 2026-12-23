@@ -11,6 +11,8 @@ const RUNS = [
     { ac: 'AC-1.x/1.3 tips-off clicks (gaoxiong_7)', cmd: ['p0_tips_off.mjs', 'gaoxiong_7'] },
     { ac: 'AC-1.1 tips-off clicks (antu_2)', cmd: ['p0_tips_off.mjs', 'antu_2'] },
     { ac: 'AC-1.1 tips-off clicks (benningdun_2)', cmd: ['p0_tips_off.mjs', 'benningdun_2'] },
+    { ac: 'AC-1.4 exact hits (benningdun_2)', cmd: ['p3_hit.mjs', 'benningdun_2'] },
+    { ac: 'AC-1.4 exact hits (gaoxiong_7)', cmd: ['p3_hit.mjs', 'gaoxiong_7'] },
     { ac: 'AC-2.1/2.2/2.4 click policy (antu_2)', cmd: ['p0_busy.mjs', 'antu_2'] },
     { ac: 'AC-2.1/2.2/2.4 click policy (gaoxiong_7)', cmd: ['p0_busy.mjs', 'gaoxiong_7'] },
     { ac: 'AC-2.1/2.2/2.4 click policy (benningdun_2)', cmd: ['p0_busy.mjs', 'benningdun_2'] },

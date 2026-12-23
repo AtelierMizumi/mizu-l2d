@@ -236,6 +236,10 @@ test('wouldFire tells which of several zones on one part answers a click now', (
     assert.deepEqual(zones.map(z => engine.wouldFire(z)), [false, true, false]);
     state.params.touch_drag1 = 0.1;
     assert.deepEqual(zones.map(z => engine.wouldFire(z)), [true, false, false]);
+    // still the same zone right after it fired: a double click must not fall
+    // through to its neighbour (feiteliekaer_3 has five zones on one part)
+    engine.onEvent(down(0, 0), zones[0]);
+    assert.deepEqual(zones.map(z => engine.wouldFire(z)), [true, false, false]);
 });
 
 test('type-3 long-press steps actionList at its times; early release fires last', () => {

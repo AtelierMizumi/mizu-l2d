@@ -90,6 +90,7 @@ Hotspot bounds computed every tick whenever hotspots exist (or lazily on pointer
 - **AC-1.1** Browser probe on gaoxiong_7, antu_2, benningdun_2: with tips OFF, clicking the coordinates that hit a zone with tips ON fires the identical action, dialogue key matches the zone.
 - **AC-1.2** Tips ON/OFF expose the same zones and hit geometry.
 - **AC-1.3** Fresh load, tips off (default), accepts zone clicks immediately.
+- **AC-1.4** (2026-12-23) A click tests the zone's own triangles. The visible zone drawn on top wins; beside every zone, the nearest within 12 px. A mesh hidden in the current pose is not hit, and neither is an entry with nothing to answer (no action, parameter or relation). Of several entries on one mesh, the one that may fire now wins. Zones are read only after the pointer moved, at most once per frame.
 
 ### P0-2 — Clicks that answer + data-driven cooldown (fixes BUG-2)
 

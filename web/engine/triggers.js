@@ -142,19 +142,18 @@
             return num !== null && Math.abs(v - num) <= PARAM_EPS;
         }
 
-        // Would a click on this zone be accepted now?
-        function clickAllowed(z, t, busy) {
+        // Would a click on this zone be accepted now, its cooldown aside?
+        function clickAllowed(z, busy) {
             const tr = z.trigger || {};
-            if (!CLICK_TYPES.has(tr.type)) return false;
-            if (t - rec(z).lastFired < Math.max(cooldownMs(z), REPEAT_GUARD_MS)) return false;
-            if (!canFire(z, { interrupting: busy })) return false;
+            if (!CLICK_TYPES.has(tr.type) || !canFire(z, { interrupting: busy })) return false;
             return (tr.type !== 9 && tr.type !== 11) || paramConditionOk(tr, z);
         }
 
         function fireClick(z, t) {
             const tr = z.trigger || {};
             const busy = isMotionPlaying();
-            if (!clickAllowed(z, t, busy)) return;
+            if (t - rec(z).lastFired < Math.max(cooldownMs(z), REPEAT_GUARD_MS)) return;
+            if (!clickAllowed(z, busy)) return;
             if (tr.type === 15) {
                 placeMark(z, t);
                 return;
@@ -427,7 +426,7 @@
             tick,
             setMotionProgress,
             isActionAllowed,
-            wouldFire: (zone) => clickAllowed(zone, now(), isMotionPlaying()),
+            wouldFire: (zone) => clickAllowed(zone, isMotionPlaying()),
             activeParamDrags: () => frameDrags.slice(),
             resetBoard,
             aiMove,
