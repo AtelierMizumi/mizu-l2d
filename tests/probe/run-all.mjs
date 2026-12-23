@@ -24,6 +24,7 @@ const RUNS = [
     { ac: 'Review Focus 5 model switch resets engine state', cmd: ['p1_switch.mjs'] },
     { ac: 'Part opacity curves', cmd: ['p3_opacity.mjs'] },
     { ac: 'Motions load before they are clicked', cmd: ['p3_preload.mjs'] },
+    { ac: 'Presses from a mirrored monitor', cmd: ['p3_pointer.mjs'] },
     { ac: 'Phase 3 pause/resume and synthetic tap control', cmd: ['p2_pause.mjs'] },
 ];
 

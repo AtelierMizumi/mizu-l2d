@@ -9,7 +9,8 @@ socket in $XDG_RUNTIME_DIR runs the commands in SPEC §5.3 against every view.
 Mirror layout: with [wall] mirror = true only the first output runs a real
 WebKit view; every other output shows a GtkPicture that repaints it, so one
 WebKitWebProcess serves every screen (WebKitGTK has no shared process model).
-Only the first screen is interactive in this mode.
+Presses and drags on a copy are forwarded to the real view (mirror.py); hovering
+one does nothing.
 
 usage: wall/mizu-l2d-wall.py [--url URL] [--no-serve]
   --url       page to load (default http://127.0.0.1:8787/?wall=1)
@@ -60,6 +61,8 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Gtk4LayerShell", "1.0")
 gi.require_version("WebKit", "6.0")
 from gi.repository import Gdk, Gio, GLib, Gtk, Gtk4LayerShell as LayerShell, WebKit  # noqa: E402
+
+from mirror import MirrorPointer, cover_source_point  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 SERVE = ROOT / "scripts" / "serve.py"
@@ -408,25 +411,36 @@ class WallApp(Gtk.Application):
             view.set_paintable(paintable)
             view.set_content_fit(Gtk.ContentFit.COVER)
 
-            # Mirror click forwarding: forward clicks on secondary screen to primary WebKit view
-            click_gesture = Gtk.GestureClick.new()
-            def on_mirror_click(gesture, n_press, x, y):
-                w_m = view.get_width() or 1920
-                h_m = view.get_height() or 1080
-                w_s = source.get_width() or 1920
-                h_s = source.get_height() or 1080
-                sx = (x / w_m) * w_s
-                sy = (y / h_m) * h_s
-                js = f"window.mizu && window.mizu.tap ? window.mizu.tap({sx}, {sy}) : 0;"
-                source.evaluate_javascript(js, -1, None, None, None, None, None)
-            click_gesture.connect("released", on_mirror_click)
-            view.add_controller(click_gesture)
+            view.add_controller(self.make_forwarder(view, source))
 
             window.set_child(view)
         window.present()
         return window, view
-        window.present()
-        return window, view
+
+    @staticmethod
+    def make_forwarder(view, source):
+        """A gesture that hands presses and drags on the mirror to the real view."""
+        def to_source(x, y):
+            return cover_source_point(x, y, (view.get_width(), view.get_height()),
+                                      (source.get_width(), source.get_height()))
+
+        def send(kind, x, y):
+            js = f"window.mizu && window.mizu.pointer({json.dumps(kind)}, {x:.2f}, {y:.2f});"
+            source.evaluate_javascript(js, -1, None, None, None, None, None)
+
+        pointer = MirrorPointer(send, to_source)
+        start = [0.0, 0.0]  # GTK reports later positions as offsets from here
+
+        def on_begin(_gesture, x, y):
+            start[:] = x, y
+            pointer.press(x, y)
+
+        gesture = Gtk.GestureDrag.new()  # primary button
+        gesture.connect("drag-begin", on_begin)
+        gesture.connect("drag-update", lambda _g, dx, dy: pointer.move(start[0] + dx, start[1] + dy))
+        gesture.connect("cancel", lambda _g, _sequence: pointer.cancel())
+        gesture.connect("drag-end", lambda _g, dx, dy: pointer.release(start[0] + dx, start[1] + dy))
+        return gesture
 
     def views_list(self):
         """The real WebKit views; the GtkPicture mirrors receive no JS."""

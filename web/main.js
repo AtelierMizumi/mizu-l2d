@@ -2363,18 +2363,23 @@ function installControlApi() {
             touchActivity();
             return 'resumed';
         },
-        tap(x, y) {
-            touchActivity();
-            const canvas = app?.view || document.querySelector('canvas');
-            if (!canvas) return 'false';
+        // One step of a press the host saw elsewhere (a mirrored monitor):
+        // type is down, move, up or cancel, x and y are view pixels.
+        pointer(type, x, y) {
+            const canvas = app.view;
             const rect = canvas.getBoundingClientRect();
-            const clientX = rect.left + (x !== undefined ? x : rect.width / 2);
-            const clientY = rect.top + (y !== undefined ? y : rect.height / 2);
-            const opts = { clientX, clientY, bubbles: true, cancelable: true, pointerId: 1, pointerType: 'mouse', isPrimary: true };
-            canvas.dispatchEvent(new PointerEvent('pointerdown', opts));
-            setTimeout(() => {
-                window.dispatchEvent(new PointerEvent('pointerup', opts));
-            }, 50);
+            // releases are listened for on the window, as they can land anywhere
+            const target = type === 'down' || type === 'move' ? canvas : window;
+            target.dispatchEvent(new PointerEvent(`pointer${type}`, {
+                clientX: rect.left + x, clientY: rect.top + y, bubbles: true, cancelable: true,
+                pointerId: 1, pointerType: 'mouse', isPrimary: true,
+                buttons: type === 'up' || type === 'cancel' ? 0 : 1,
+            }));
+            return 'true';
+        },
+        tap(x = app.view.clientWidth / 2, y = app.view.clientHeight / 2) {
+            window.mizu.pointer('down', x, y);
+            setTimeout(() => window.mizu.pointer('up', x, y), 50);
             return 'true';
         },
         fps(target) {
