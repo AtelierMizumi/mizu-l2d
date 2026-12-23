@@ -2,6 +2,17 @@
 
 Last updated: 2026-12-23
 Last agent: Claude (branch feat/v3-interaction, from master: clicks that answer, part opacity, preload, exact hits, mirror input, 11 skins)
+2026-12-24 hints: the game parks the touch meshes of other poses far off the
+canvas, and badges for them were clamped to the window edge (62 of 71 on
+gaoxiong_7, 46 of 51 on shi_3). A badge now sits on its mesh or is not shown
+(`badgeAnchor`, engine/hit.js). Zones that play no motion were clicked in the
+browser: the 16 that are on screen all change the drawing (relation 103), so
+they are kept. Field types in skins.json match what game.js reads. 18/18 probes.
+Sweep (engine only, not geometry): 68 skins searched fully, 75 partly; in the
+searched part 5 skins / 39 pose-zone pairs answer a hint with nothing
+(random action lists, drags already at their end). The wallpaper shows none of
+this until it runs this branch.
+
 Next unit: owner compares 2-3 skins with the real game (overlap priority, motion end, drag sensitivity), then tries the branch on the desktop; then plan task 8, one day for the native renderer (needs the owner's go).
 Owner decisions open: Spine viewer license posture (docs/SPINE-SPIKE.md — GO verdict, Spine Runtimes License has no personal-use exemption; runtime fetched-on-demand, never committed).
 Handover for continuation: **docs/superpowers/plans/2026-11-01-github-ci-release-showcase.md**, **docs/OPTIMIZATION-PLAN.md**, **docs/HANDOVER.md**, **docs/PARITY-SPEC.md**, **docs/PARITY-PLAN.md**, **docs/SPINE-SPIKE.md**.
