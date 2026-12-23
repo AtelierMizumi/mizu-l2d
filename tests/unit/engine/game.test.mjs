@@ -265,3 +265,15 @@ test('a click zone that can also be dragged is offered as a click while it can f
     t.tap('A');
     assert.deepEqual(t.log, ['a']);
 });
+
+test('live2dextend: a board click marks the cell and the game takes another', () => {
+    const cells = [1, 2, 3, 4, 5, 6, 7, 8, 9].map(i => ({ part: 'C' + i, param: 'P' + i, range: [-1, 1], revert: -1,
+        limitTime: 1, trigger: { type: 15, index: i } }));
+    const t = setup(cells);
+    t.tap('C1');
+    t.run(500);
+    const values = t.game.values().map(v => v.value);
+    assert.equal(values[0], 1);
+    assert.equal(values.filter(v => v === -1).length, 1);
+    assert.equal(t.game.hint(t.game.zones[0]), null);
+});
