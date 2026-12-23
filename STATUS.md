@@ -33,6 +33,7 @@ Popup cross-check set (owner, 2026-10-31): antu_2 (Azuchi elevator — primary),
     loaded, looked at in idle and after one click. The first six are half figures by design. kongxiang_2 has no
     background id, so white shows beside its scene. No extractor was needed.
   - Fixed: `load_config` without a config file, the prop menu (`isTakao`), names from model files in innerHTML.
+  - (Measured before the game's rules were ported; a click during a motion is now refused. Not re-measured.)
   - Click latency, `node tests/probe/p3_latency.mjs`, headless Chrome on the Intel GPU, game closed, but other
     work on the machine (load 5 to 10). Firing event to the end of the first frame in which the new motion has
     weight, ms, median (min-max), three runs of all zones a click can reach at rest (3 on gaoxiong_7, 4 on antu_2):
@@ -41,10 +42,8 @@ Popup cross-check set (owner, 2026-10-31): antu_2 (Azuchi elevator — primary),
     |---|---|---|
     | gaoxiong_7 cold | 42 (41-67) | 42 (40-45) |
     | gaoxiong_7 warm | 25 (23-26) | 26 (23-40) |
-    | gaoxiong_7 during a motion | dropped, 9 of 9 | 25 (24-41) |
     | antu_2 cold | 43 (42-144) | 44 (42-110) |
     | antu_2 warm | 27 (26-144) | 28 (27-47) |
-    | antu_2 during a motion | dropped, 6 of 6 | 27 (27-28) |
     | antu_2 touch_idle1 (from drags[]) cold / warm | 143 / 143 | 44 / 27 |
 
     Head, body and special never had the 100 ms wait, so they were already fast on master. Cold is above 50 ms in 3

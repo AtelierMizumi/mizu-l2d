@@ -29,8 +29,8 @@ const SETUP = `(() => {
     const at = (key) => (e) => { if (__lat) __lat[key] ??= e.timeStamp; };
     window.addEventListener('pointerdown', at('down'), true);
     window.addEventListener('pointerup', at('up'), true);
-    const play = StateManager.playAction;
-    StateManager.playAction = function (...a) { if (__lat && a[0] === __lat.action) __lat.fire ??= performance.now(); return play.apply(this, a); };
+    const play = __mizu.model.motion;
+    __mizu.model.motion = function (...a) { if (__lat && a[0] === __lat.action) __lat.fire ??= performance.now(); return play.apply(this, a); };
     mm.on('motionStart', (group, index) => {
         if (!__lat || __lat.fire === undefined || __lat.motion) return;
         __lat.start = performance.now();
@@ -81,11 +81,6 @@ async function click(page, action, mode) {
     } else {
         await page.evaluate(`__mizu.model.internalModel.motionManager.loadMotion(${JSON.stringify(action)}, 0).then(() => 0)`);
     }
-    if (mode === 'busy') {
-        const other = action === 'touch_head' ? 'touch_body' : 'touch_head';
-        await page.evaluate(`StateManager.playAction('${other}')`);
-        await sleep(700);
-    }
     const p = await page.evaluate(`centre(__mizu.hotspots.find(h => h.action === ${JSON.stringify(action)} && centre(h)) ?? {index: -1})`);
     if (!p) return null;
     const mouse = (type) => page.send('Input.dispatchMouseEvent',
@@ -125,7 +120,7 @@ for (const prefab of PREFABS) {
             await rest(page);
             const zones = ONLY.length ? ONLY : (await page.evaluate(zonesExpr)).slice(0, 10);
             for (const action of zones) {
-                for (const mode of ['cold', 'warm', 'busy']) {
+                for (const mode of ['cold', 'warm']) {
                     const key = `${action} ${mode}`;
                     if (!rows.has(key)) rows.set(key, []);
                     rows.get(key).push(await click(page, action, mode));
@@ -142,7 +137,7 @@ for (const prefab of PREFABS) {
         console.log([action, mode, note, ...(ok.length ? STEPS.map(s => spread(ok.map(r => r[s]))) : [])].join(' | ')
             + (ok.length && ok.length < results.length ? ` | ${results.length - ok.length} dropped` : ''));
     }
-    for (const mode of ['cold', 'warm', 'busy']) {
+    for (const mode of ['cold', 'warm']) {
         const all = [...rows].filter(([k]) => k.endsWith(' ' + mode)).flatMap(([, r]) => r).filter(Boolean);
         const ok = all.filter(r => !r.dropped);
         const late = ok.filter(r => r['event->change'] > MAX_MS).length;
