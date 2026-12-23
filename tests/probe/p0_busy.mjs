@@ -20,7 +20,8 @@ const ZONES = `__mizu.hotspots
         __mizu.model.toGlobal(c, c);
         const hit = findHotspotAtPoint(c);
         return { action: h.action, press: !h.zone || !h.zone.param, x: Math.round(c.x), y: Math.round(c.y),
-                 ok: hit === h && c.x >= 0 && c.y >= 0 && c.x < innerWidth && c.y < innerHeight }; })
+                 ok: hit === h && document.elementFromPoint(c.x, c.y) === __mizu.app.view // not below a button
+                     && c.x >= 0 && c.y >= 0 && c.x < innerWidth && c.y < innerHeight }; })
     .filter(z => z && z.ok)`;
 const IDLE = `(() => { const mm = __mizu.model.internalModel.motionManager;
     return (mm.state.currentGroup === undefined || mm.state.currentGroup === mm.groups.idle)
@@ -32,10 +33,15 @@ const check = (ok, label) => { if (!ok) pass = false; console.log(`${ok ? 'PASS'
 await withPage(prefab, async (page) => {
     await page.waitFor('!__mizu.dialogue.playing', 25000).catch(() => {});
     await page.evaluate(`(() => {
-        window.__log = { fired: [], started: [], voices: new Set(), maxVoices: 0 };
+        window.__log = { hits: [], fired: [], started: [], voices: new Set(), maxVoices: 0 };
         const orig = StateManager.playAction;
         StateManager.playAction = function (a, z) { __log.fired.push(a); return orig.call(this, a, z); };
         __mizu.model.internalModel.motionManager.on('motionStart', g => __log.started.push(g));
+        // what was under the pointer when the press arrived: zones move with the model
+        window.addEventListener('pointerdown', (e) => {
+            const h = e.target === __mizu.app.view ? findHotspotAtPoint(canvasPoint(e)) : null;
+            __log.hits.push(h ? { action: h.action, may: !h.zone || engineTriggers.wouldFire(h.zone) } : null);
+        }, true);
         const p = HTMLAudioElement.prototype, play = p.play, pause = p.pause;
         p.play = function () { __log.voices.add(this); __log.maxVoices = Math.max(__log.maxVoices, __log.voices.size);
             this.addEventListener('ended', () => __log.voices.delete(this)); return play.call(this); };
@@ -58,14 +64,22 @@ await withPage(prefab, async (page) => {
 
     // 2. another zone during that motion takes over
     await sleep(300);
-    const second = (await page.evaluate(ZONES)).find(z => z.action !== first.action);
-    if (!second) throw new Error('no second click zone on screen');
-    const busy = await page.evaluate('interactionBusy()');
-    check(busy, 'the first interaction is still running');
-    await press(second);
-    await mouse('mouseReleased', second.x, second.y);
+    check(await page.evaluate('interactionBusy()'), 'the first interaction is still running');
+    // the model moves during the motion, so a press can miss the point measured
+    // just before, or a button may lie over it: aim again until one lands on another zone
+    let second = null;
+    for (let i = 0; i < 10 && !second; i++) {
+        const target = (await page.evaluate(ZONES)).find(z => z.action !== first.action);
+        if (!target) { await sleep(100); continue; }
+        await press(target);
+        await mouse('mouseReleased', target.x, target.y);
+        const hit = await page.evaluate('__log.hits.at(-1)');
+        if (hit?.may && hit.action !== first.action) second = hit;
+        else console.log(`  aimed at ${target.action}, pressed ${hit ? `${hit.action} (may fire: ${hit.may})` : 'no zone'}`);
+    }
+    check(second !== null, 'a press lands on another zone while it runs');
     const both = await fired();
-    check(both.join() === [first.action, second.action].join(), `click on ${second.action} fires during ${first.action} (${both})`);
+    check(both.join() === [first.action, second?.action].join(), `click on ${second?.action} fires during ${first.action} (${both})`);
     await page.waitFor(`__log.started.length >= 2`, 8000, 20).catch(() => {});
     check((await page.evaluate('__log.started.length')) >= 2, 'its motion starts');
 
