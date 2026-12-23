@@ -132,6 +132,7 @@ export function sweep(prefab) {
             const kind = s.game.hint(zone);
             if (kind === 'drag') ops.push([i, kind, 1], [i, kind, -1]);
             else if (kind) ops.push([i, kind, 0]);
+            if (kind === 'click' && (zone.offsetX || zone.offsetY)) ops.push([i, 'drag', 1], [i, 'drag', -1]);
         });
         const idle = s.game.state().idleIndex;
         if (!ops.length && idle !== 0) report.stuck.add(idle);

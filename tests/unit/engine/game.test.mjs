@@ -258,3 +258,10 @@ test('a target on a zone without a parameter changes nothing, so no hint', () =>
     const t = setup([{ part: 'C', param: 'empty', range: [0, 5], trigger: { type: 2, circle: true, target: 5 } }]);
     assert.equal(t.game.hint(t.game.zones[0]), null);
 });
+
+test('a click zone that can also be dragged is offered as a click while it can fire', () => {
+    const t = setup([click('A', 'a', { param: 'P', offsetY: -150 })]);
+    assert.equal(t.game.hint(t.game.zones[0]), 'click');
+    t.tap('A');
+    assert.deepEqual(t.log, ['a']);
+});

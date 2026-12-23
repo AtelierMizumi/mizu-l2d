@@ -643,12 +643,20 @@
         // a press holds every action off; a hint is about the model at rest
         const playable = (action) => Boolean(action) && allowed(action, able ? enableBeforeHold : enable) && has_(action);
 
+        // A click zone may carry a drag as well: the click is the promise while
+        // it can fire, the drag otherwise (it moves the parameter either way).
         function hint(z) {
             if (!z.part) return null;
             if (z.data.ignoreAction && playing) return null;
-            // a drag moves its parameter whether or not it carries a trigger
-            if ((z.offsetX || z.offsetY) && (z.param || z.type !== null)) return 'drag';
-            if (z.type === null) return null;
+            const t = z.trigger;
+            const drags = Boolean((z.offsetX || z.offsetY) && (z.param || z.type !== null));
+            const acts = CLICK_TYPES.has(z.type) && Boolean(t.action || t.actionList);
+            if (drags && !(acts && useHint(z) === 'click')) return 'drag';
+            return z.type === null ? null : useHint(z);
+        }
+
+        // what a click or a hold would do now
+        function useHint(z) {
             const t = z.trigger;
             const idle = z.data.idle;
             const samePose = !z.data.repeatFlag
