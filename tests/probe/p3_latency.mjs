@@ -50,7 +50,7 @@ const zonesExpr = `(() => {
     const groups = new Set(Object.keys(__mizu.model.internalModel.settings.motions));
     return __mizu.hotspots.filter(h => {
         if (h.index < 0 || !groups.has(h.action) || seen.has(h.action)) return false;
-        if (h.zone && (h.zone.trigger.type !== 2 || !__mizu.engine.canFire(h.zone))) return false;
+        if (h.zone && (h.zone.trigger.type !== 2 || __mizu.engine.hint(h.zone) !== 'click')) return false;
         if (!centre(h)) return false;
         seen.add(h.action);
         return true;

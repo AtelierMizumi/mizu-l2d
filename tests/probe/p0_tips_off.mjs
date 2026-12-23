@@ -21,7 +21,7 @@ const targets = await withPage(prefab, async (page) => {
             if (!h.bounds || h.index < 0 || !h.action || !isClickType) continue;
             // zones the game itself refuses in the current state (drags
             // ignore/reactCondition) must not be expected to fire
-            if (h.zone && !__mizu.engine.canFire(h.zone)) continue;
+            if (h.zone && __mizu.engine.hint(h.zone) !== 'click') continue;
             const b = h.bounds;
             const c = new PIXI.Point((b.x + b.x + b.w) / 2, (b.y + b.y + b.h) / 2);
             m.internalModel.localTransform.apply(c, c);

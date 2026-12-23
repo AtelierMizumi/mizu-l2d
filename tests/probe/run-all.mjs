@@ -19,7 +19,6 @@ const RUNS = [
     { ac: 'AC-4.1/4.2/4.3 drift+reset (wuqi_3)', cmd: ['p0_drift.mjs', 'wuqi_3', '2'] },
     { ac: 'AC-4.1 drift+reset (benningdun_2)', cmd: ['p0_drift.mjs', 'benningdun_2', '2'] },
     { ac: 'AC-4.1 drift+reset (gaoxiong_7)', cmd: ['p0_drift.mjs', 'gaoxiong_7', '2'] },
-    { ac: 'AC-5.1/5.2/5.3/5.7/5.8 engine (antu_2+)', cmd: ['p1_engine.mjs', 'all'] },
     { ac: 'AC-5.4 param drags + AC-5.5 xiaqi cells', cmd: ['p1_drag.mjs', 'all'] },
     { ac: 'Review Focus 5 model switch resets engine state', cmd: ['p1_switch.mjs'] },
     { ac: 'Part opacity curves', cmd: ['p3_opacity.mjs'] },

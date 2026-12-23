@@ -199,6 +199,13 @@ test('a hint exists only when using the zone now would do something', () => {
     assert.equal(t.game.hint(b), null); // refused by A's list
 });
 
+test('a drag zone without a trigger still drags, and says so', () => {
+    const t = setup([{ part: 'D', param: 'P', range: [0, 1], offsetX: 100, smooth: 0, revert: -1 }]);
+    assert.equal(t.game.hint(t.game.zones[0]), 'drag');
+    t.game.press('D', 0, 0); t.game.move(100, 0); t.run(100);
+    assert.equal(t.value('P'), 1);
+});
+
 test('a motion the model lacks does not lock the model', () => {
     const t = setup([click('A', 'gone'), click('B', 'b')], { motions: ['b'] });
     t.tap('A');

@@ -644,9 +644,11 @@
         const playable = (action) => Boolean(action) && allowed(action, able ? enableBeforeHold : enable) && has_(action);
 
         function hint(z) {
-            if (!z.part || z.type === null) return null;
+            if (!z.part) return null;
             if (z.data.ignoreAction && playing) return null;
-            if (z.offsetX || z.offsetY) return 'drag';
+            // a drag moves its parameter whether or not it carries a trigger
+            if ((z.offsetX || z.offsetY) && (z.param || z.type !== null)) return 'drag';
+            if (z.type === null) return null;
             const t = z.trigger;
             if (HOLD_TYPES.has(z.type)) {
                 const steps = z.type === 3 ? (t.actionList ?? []) : null;

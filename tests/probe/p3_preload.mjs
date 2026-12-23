@@ -40,7 +40,7 @@ await withPage(prefab, async (page) => {
     await page.waitFor(`preloader.loaded().size === ${total} - 1`, 60000);
     check(true, `the other ${total - 1} motions load around a failed one`);
     const order = await page.evaluate('__order');
-    const usable = await page.evaluate(`hotspots.filter(h => h.action && (h.index < 0 || (isMeshShown(h.index) && (!h.zone || engineState.canFire(h.zone, { interrupting: true }))))).map(h => h.action)`);
+    const usable = await page.evaluate(`hotspots.filter(h => h.action && (h.index < 0 || (isMeshShown(h.index) && (!h.zone || __mizu.engine.hint(h.zone) !== null)))).map(h => h.action)`);
     const last = Math.max(...usable.map(a => order.indexOf(a)));
     const rest = order.findIndex(g => /^(login|mail|wedding)$/.test(g));
     check(last < rest, `zones usable now come first (last of them at ${last}, the first other motion at ${rest})`);

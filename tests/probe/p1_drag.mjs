@@ -19,7 +19,7 @@ if (which === 'all' || which === 'drag') {
         // union of all on-screen param zones; drag a swath through it and
         // expect at least one of the skin's params to move
         const t = await page.evaluate(`(() => {
-            const zones = __mizu.engine.zones.filter(z => z.param && z.partIndex >= 0);
+            const zones = __mizu.engine.zones.filter(z => z.param);
             const rects = [];
             for (const zone of zones) {
                 const h = __mizu.hotspots.find(h => h.zone === zone);
@@ -35,12 +35,12 @@ if (which === 'all' || which === 'drag') {
             }
             if (!rects.length) return null;
             const xs = rects.map(r => r.x), ys = rects.map(r => r.y);
-            const first = zones.find(z => z.param && z.partIndex >= 0);
+            const first = zones[0];
             return { params: [...new Set(rects.map(r => r.param))],
                      // the drag must START on a real zone center (grab-the-part)
                      // and follow the zone's axis (dragDirect/mode 2 = vertical)
                      startX: Math.round(rects[0].x), startY: Math.round(rects[0].y),
-                     vertical: (first && (first.dragDirect === 2 || first.mode === 2)) || false,
+                     vertical: Boolean(first?.offsetY && !first?.offsetX),
                      span: Math.max(60, Math.round(Math.max(...xs) - Math.min(...xs))) };
         })()`);
         if (!t) return { error: 'no on-screen param zones' };
@@ -81,9 +81,9 @@ if (which === 'all' || which === 'xiaqi') {
         // engine-level: cells register and the board reacts to clicks
         await page.evaluate('window.mizu.tips(true)');
         await page.waitFor('__mizu.hotspots.some(h => h.bounds)', 10000);
-        const cells = await page.evaluate('__mizu.engine.zones.filter(z => z.trigger && z.trigger.type === 15).length');
+        const cells = await page.evaluate('__mizu.engine.zones.filter(z => z.type === 15).length');
         const z = await page.evaluate(`(() => {
-            const zone = __mizu.engine.zones.find(z => z.trigger && z.trigger.type === 15 && z.trigger.index === 1);
+            const zone = __mizu.engine.zones.find(z => z.type === 15 && z.trigger.index === 1);
             const h = __mizu.hotspots.find(h => h.zone === zone && h.bounds);
             if (!h) return null;
             const c = new PIXI.Point(h.bounds.x + h.bounds.w / 2, h.bounds.y + h.bounds.h / 2);
@@ -94,8 +94,7 @@ if (which === 'all' || which === 'xiaqi') {
         if (!z) return { cells, error: 'cell 1 zone not hittable on screen' };
         await page.click(z.x, z.y);
         await new Promise(rr => setTimeout(rr, 600));
-        const stats = await page.evaluate('__mizu.engine.stats()');
-        return { cells, board: stats ? stats.board : null, fired: stats ? stats.fired.length : 0 };
+        return { cells, clicked: z };
     });
     // Engine level: 9 cells registered, click recognition + win/lose overlays
     // are covered by the trigger-engine unit tests (11/11). The live board

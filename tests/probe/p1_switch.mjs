@@ -26,7 +26,7 @@ const res = await withPage('gaoxiong_7', async (page) => {
         return {
             prefab: st.prefab,
             engineZones: st.engineZones,
-            engineTotal: window.__mizu.engine ? window.__mizu.engine.total : 0,
+            engineTotal: window.__mizu.engine ? window.__mizu.engine.zones.length : 0,
             state: st.engine ? st.engine.state : null,
             paramSnapshot: window.__mizu.paramSnapshot,
             lastTap: st.lastTap,

@@ -37,7 +37,7 @@ const report = await withPage(prefab, async (page) => {
     await page.evaluate('window.mizu.tips(true)');
     await page.waitFor('__mizu.hotspots.some(h => h.bounds)', 10000);
     const zones = await page.evaluate(`__mizu.hotspots
-        .filter(h => h.bounds && h.index >= 0 && h.action && (!h.zone || __mizu.engine.canFire(h.zone)))
+        .filter(h => h.bounds && h.index >= 0 && h.action && (!h.zone || __mizu.engine.hint(h.zone) === 'click'))
         .map(h => { const c = new PIXI.Point(h.bounds.x + h.bounds.w/2, h.bounds.y + h.bounds.h/2);
             __mizu.model.internalModel.localTransform.apply(c, c); __mizu.model.toGlobal(c, c);
             return { action: h.action, x: Math.round(c.x), y: Math.round(c.y) }; })`);
