@@ -7,7 +7,8 @@ canvas, and badges for them were clamped to the window edge (62 of 71 on
 gaoxiong_7, 46 of 51 on shi_3). A badge now sits on its mesh or is not shown
 (`badgeAnchor`, engine/hit.js). Zones that play no motion were clicked in the
 browser: the 16 that are on screen all change the drawing (relation 103), so
-they are kept. Field types in skins.json match what game.js reads. 18/18 probes.
+they are kept. 13 more (among them sitelasibao_2 TouchDrag6) showed no hint in the
+poses tried (at most 12 per skin), so they are unconfirmed. Field types in skins.json match what game.js reads. 18/18 probes.
 Sweep (engine only, not geometry): 68 skins searched fully, 75 partly; in the
 searched part 5 skins / 39 pose-zone pairs answer a hint with nothing
 (random action lists, drags already at their end). The wallpaper shows none of
