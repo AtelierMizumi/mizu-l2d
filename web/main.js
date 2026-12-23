@@ -666,6 +666,54 @@ function applyMotionLoopPolicy(m, animatorFades) {
     mm.__mizuLoopPolicy = true;
 }
 
+// ---------- loading motions before they are clicked ----------
+let preloader = null;
+let preloadStale = false; // the pose changed: other zones are usable now
+
+// WebKitGTK, where the wallpaper runs, may lack requestIdleCallback.
+const inIdleTime = typeof window.requestIdleCallback === 'function'
+    ? (fn) => window.requestIdleCallback(fn, { timeout: 1000 })
+    : (fn) => setTimeout(fn, 60);
+
+// The library remembers a failed load twice, as null in motionGroups and as a
+// finished task, and would never fetch the file again.
+function forgetFailedLoads(mm, group) {
+    const list = mm.motionGroups[group] ?? [];
+    list.forEach((motion, i) => {
+        if (motion !== null) return;
+        delete list[i];
+        delete PIXI.live2d.Live2DFactory.motionTasksMap.get(mm)?.[group]?.[i];
+    });
+}
+
+async function loadMotionGroup(mm, group) {
+    forgetFailedLoads(mm, group);
+    let ok = true;
+    for (let i = 0; !mm.destroyed && i < (mm.definitions[group]?.length ?? 0); i++) {
+        if (!await mm.loadMotion(group, i)) ok = false;
+    }
+    return ok;
+}
+
+function motionLoadOrder() {
+    const zones = hotspots.map(h => ({
+        actions: [h.action, ...(h.zone?.trigger?.actionList ?? []).map(step => step?.action), h.zone?.trigger?.last],
+        usable: h.index < 0 || (isMeshShown(h.index)
+            && (!h.zone || engineState.canFire(h.zone, { interrupting: true }))),
+    }));
+    return window.MizuEngine.preloadOrder(zones, Object.keys(model.internalModel.settings.motions || {}));
+}
+
+function setupPreload(m) {
+    const mm = m.internalModel.motionManager;
+    preloader = window.MizuEngine.createPreloader({
+        order: Object.keys(m.internalModel.settings.motions || {}),
+        load: (group) => loadMotionGroup(mm, group),
+        idle: inIdleTime,
+    });
+    preloadStale = true; // the first tick knows which zones are shown, and starts it
+}
+
 // animator.json (mirrored per prefab): layers[].anyState[{to, duration}] —
 // the fade-in each target group is entered with. Missing file = no overrides.
 async function loadAnimatorFades(prefab) {
@@ -797,6 +845,8 @@ const StateManager = {
         // The library refuses a group that is already current. Only its record is
         // cleared: with an empty queue it would start the idle in between.
         if (group === cutting) mm.state.complete();
+        forgetFailedLoads(mm, group);
+        preloader?.promote(this.currentIdleGroup); // plays when this one ends
         const started = model.motion(group, undefined, 3);
         applyRemoveComList(actLower, true);
         this.updateUi();
@@ -1377,6 +1427,7 @@ function buildHotspots(skins) {
 // each click, and forgot when a zone last fired.
 function refreshSequenceHotspots() {
     if (!model) return;
+    preloadStale = true;
     const motions = Object.keys(model.internalModel.settings.motions || {});
     const lastFired = { next: -Infinity, reset: -Infinity };
     for (let i = hotspots.length - 1; i >= 0; i--) {
@@ -1529,6 +1580,7 @@ function setHovered(h) {
         return;
     }
     hoveredHotspot = h;
+    if (h?.action && model.internalModel.settings.motions?.[h.action]) preloader?.promote(h.action);
     app.view.style.cursor = h ? 'pointer' : (placementLocked ? 'default' : 'grab');
     if (h && tipsTooltipEnabled) {
         tipsLabel.textContent = h.label || h.action;
@@ -1987,6 +2039,8 @@ function unloadCurrent() {
     engineTriggers = null;
     if (engineParams) engineParams.resetParams();
     engineParams = null;
+    preloader?.stop();
+    preloader = null;
     motionHandover = null;
     engineLastAction = null;
     paramDragZone = null;
@@ -2076,6 +2130,7 @@ async function loadModel(prefab) {
     } catch (err) {
         console.error('[mizu] hotspot setup failed:', err);
     }
+    setupPreload(model);
     // tips are per prefab: the new model starts with its own saved state
     setTips(hotspots.length > 0 && loadSettings().tips, false);
 
@@ -2253,6 +2308,11 @@ function tick() {
     }
 
     updateHover();
+    if (preloadStale && preloader) {
+        preloadStale = false;
+        preloader.reorder(motionLoadOrder());
+        preloader.start();
+    }
 
     // 5. Rolling average telemetry (exponential smoothing)
     const totalTick = performance.now() - t0;

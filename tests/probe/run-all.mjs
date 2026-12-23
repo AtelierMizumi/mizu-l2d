@@ -23,6 +23,7 @@ const RUNS = [
     { ac: 'AC-5.4 param drags + AC-5.5 xiaqi cells', cmd: ['p1_drag.mjs', 'all'] },
     { ac: 'Review Focus 5 model switch resets engine state', cmd: ['p1_switch.mjs'] },
     { ac: 'Part opacity curves', cmd: ['p3_opacity.mjs'] },
+    { ac: 'Motions load before they are clicked', cmd: ['p3_preload.mjs'] },
     { ac: 'Phase 3 pause/resume and synthetic tap control', cmd: ['p2_pause.mjs'] },
 ];
 
