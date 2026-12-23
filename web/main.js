@@ -1193,45 +1193,36 @@ const PropManager = {
         // 2. Detachable Costumes, Accessories & Environment Props
         if (cm?._model?.parts) {
             const parts = cm._model.parts;
-            let propToggles = [];
+            const propToggles = [];
+            const partKeywords = [
+                { rx: /coat|jacket|mantle|cape|outer|waitao|dayi/i, icon: '🧥', vi: 'Áo khoác / Áo choàng', en: 'Coat / Jacket' },
+                { rx: /dress|skirt|qunzi/i, icon: '👗', vi: 'Váy / Trang phục', en: 'Dress / Skirt' },
+                { rx: /cloth|swim|bikini|apron/i, icon: '🎽', vi: 'Trang phục rời', en: 'Detachable Outfit' },
+                { rx: /glass|glasses|megane|yanjing/i, icon: '👓', vi: 'Kính mắt', en: 'Glasses' },
+                { rx: /hat|cap|maozi|mask|crown|halo/i, icon: '👒', vi: 'Mũ / Phụ kiện đầu', en: 'Hat / Headwear' },
+                { rx: /horn|ear|tail|wing|chibang/i, icon: '🦊', vi: 'Tai / Đuôi / Cánh', en: 'Ears / Tail / Wings' },
+                { rx: /shoe|sock|glove|sleeve/i, icon: '🧤', vi: 'Găng tay / Giày tất', en: 'Gloves / Footwear' },
+                { rx: /chair|table|bed|desk|sofa|yizi|zhuozi/i, icon: '🪑', vi: 'Bàn ghế / Nội thất', en: 'Furniture' },
+                { rx: /umbrella|phone|card|cup|bottle|drink|food|daoju/i, icon: '🌂', vi: 'Đạo cụ cầm tay', en: 'Held Prop' },
+                { rx: /board|screen|stand|deco/i, icon: '📋', vi: 'Bảng / Biển trang trí', en: 'Decor Board' },
+                { rx: /mascot|pet|cat|bird/i, icon: '🐥', vi: 'Thú cưng / Linh vật', en: 'Pet / Mascot' },
+                { rx: /bg|back|front|beijing/i, icon: '🖼️', vi: 'Phông nền / Khung cảnh', en: 'Background / Scene' },
+                { rx: /rigging|weapon|gun|sword|shield/i, icon: '⚓', vi: 'Trang bị chiến hạm', en: 'Ship Rigging / Weapon' },
+            ];
 
-            if (isTakao) {
-                propToggles = [
-                    { partIds: ['Part114', 'Part115'], icon: '📋', vi: 'Bảng Manjuu Casting', en: 'Manjuu Casting Stand' },
-                    { partIds: ['Part110', 'Part111', 'Part112', 'Part113'], icon: '🪑', vi: 'Bàn ghế Studio', en: 'Studio Furniture' },
-                    { partIds: ['Part118'], icon: '🖼️', vi: 'Phông nền phòng Studio', en: 'Studio Backdrop' }
-                ];
-            } else {
-                const partKeywords = [
-                    { rx: /coat|jacket|mantle|cape|outer|waitao|dayi/i, icon: '🧥', vi: 'Áo khoác / Áo choàng', en: 'Coat / Jacket' },
-                    { rx: /dress|skirt|qunzi/i, icon: '👗', vi: 'Váy / Trang phục', en: 'Dress / Skirt' },
-                    { rx: /cloth|swim|bikini|apron/i, icon: '🎽', vi: 'Trang phục rời', en: 'Detachable Outfit' },
-                    { rx: /glass|glasses|megane|yanjing/i, icon: '👓', vi: 'Kính mắt', en: 'Glasses' },
-                    { rx: /hat|cap|maozi|mask|crown|halo/i, icon: '👒', vi: 'Mũ / Phụ kiện đầu', en: 'Hat / Headwear' },
-                    { rx: /horn|ear|tail|wing|chibang/i, icon: '🦊', vi: 'Tai / Đuôi / Cánh', en: 'Ears / Tail / Wings' },
-                    { rx: /shoe|sock|glove|sleeve/i, icon: '🧤', vi: 'Găng tay / Giày tất', en: 'Gloves / Footwear' },
-                    { rx: /chair|table|bed|desk|sofa|yizi|zhuozi/i, icon: '🪑', vi: 'Bàn ghế / Nội thất', en: 'Furniture' },
-                    { rx: /umbrella|phone|card|cup|bottle|drink|food|daoju/i, icon: '🌂', vi: 'Đạo cụ cầm tay', en: 'Held Prop' },
-                    { rx: /board|screen|stand|deco/i, icon: '📋', vi: 'Bảng / Biển trang trí', en: 'Decor Board' },
-                    { rx: /mascot|pet|cat|bird/i, icon: '🐥', vi: 'Thú cưng / Linh vật', en: 'Pet / Mascot' },
-                    { rx: /bg|back|front|beijing/i, icon: '🖼️', vi: 'Phông nền / Khung cảnh', en: 'Background / Scene' },
-                    { rx: /rigging|weapon|gun|sword|shield/i, icon: '⚓', vi: 'Trang bị chiến hạm', en: 'Ship Rigging / Weapon' },
-                ];
-
-                const matchedIndices = new Set();
-                for (let p = 0; p < parts.ids.length; p++) {
-                    const pid = parts.ids[p];
-                    for (const kw of partKeywords) {
-                        if (kw.rx.test(pid) && !matchedIndices.has(p)) {
-                            matchedIndices.add(p);
-                            propToggles.push({
-                                partIds: [pid],
-                                icon: kw.icon,
-                                vi: `${kw.vi} (${pid})`,
-                                en: `${kw.en} (${pid})`
-                            });
-                            break;
-                        }
+            const matchedIndices = new Set();
+            for (let p = 0; p < parts.ids.length; p++) {
+                const pid = parts.ids[p];
+                for (const kw of partKeywords) {
+                    if (kw.rx.test(pid) && !matchedIndices.has(p)) {
+                        matchedIndices.add(p);
+                        propToggles.push({
+                            partIds: [pid],
+                            icon: kw.icon,
+                            vi: `${kw.vi} (${pid})`,
+                            en: `${kw.en} (${pid})`
+                        });
+                        break;
                     }
                 }
             }
