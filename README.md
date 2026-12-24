@@ -15,7 +15,7 @@ https://github.com/user-attachments/assets/b070eecb-941b-4eb0-bc86-1fac5ce8fecc
 
 ## What it does
 
-- **Follows the game's own interaction rules.** Taps, holds, drags and pose changes are ported from how Azur Lane handles them, so a zone only offers a hint when it can really answer. The rules are written down in [docs/GAME-LOGIC.md](docs/GAME-LOGIC.md).
+- **Follows the game's own interaction rules.** Taps, holds, drags and pose changes are ported from how Azur Lane handles them, so most hints lead to a real reaction. The rules are in [docs/GAME-LOGIC.md](docs/GAME-LOGIC.md), and the zones that still don't answer are listed in [STATUS.md](STATUS.md).
 - **Renders once for two monitors.** The second screen mirrors the first instead of starting another web process. On the author's machine that took memory from about 970 MB to 342 MB.
 - **Rests when covered.** It listens to niri's event stream and pauses behind fullscreen windows. The pause and cover modes can be changed.
 - **Colours the desktop.** Together with the [Mizu dotfiles](https://github.com/AtelierMizumi/dotfiles), the character's textures set the shell's palette.
