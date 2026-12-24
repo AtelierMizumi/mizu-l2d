@@ -1,8 +1,20 @@
 # STATUS — state ledger (update at the END of every work unit)
 
-Last updated: 2026-11-01
-Last agent: Antigravity (merge feat/interaction-parity; Phases 2-4 optimization; GitHub CI/CD, release automation, and showcase site; branch master)
-Next unit: Push commits/tags to origin (`git push origin master` / `git push origin v0.2.0`); configure GitHub Pages source to GitHub Actions in repo settings.
+Last updated: 2026-12-23
+Last agent: Claude (branch feat/v3-interaction, from master: clicks that answer, part opacity, preload, exact hits, mirror input, 11 skins)
+2026-12-24 hints: the game parks the touch meshes of other poses far off the
+canvas, and badges for them were clamped to the window edge (62 of 71 on
+gaoxiong_7, 46 of 51 on shi_3). A badge now sits on its mesh or is not shown
+(`badgeAnchor`, engine/hit.js). Zones that play no motion were clicked in the
+browser: the 16 that are on screen all change the drawing (relation 103), so
+they are kept. 13 more (among them sitelasibao_2 TouchDrag6) showed no hint in the
+poses tried (at most 12 per skin), so they are unconfirmed. Field types in skins.json match what game.js reads. 18/18 probes.
+Sweep (engine only, not geometry): 68 skins searched fully, 75 partly; in the
+searched part 5 skins / 39 pose-zone pairs answer a hint with nothing
+(random action lists, drags already at their end). The wallpaper shows none of
+this until it runs this branch.
+
+Next unit: owner compares 2-3 skins with the real game (overlap priority, motion end, drag sensitivity), then tries the branch on the desktop; then plan task 8, one day for the native renderer (needs the owner's go).
 Owner decisions open: Spine viewer license posture (docs/SPINE-SPIKE.md — GO verdict, Spine Runtimes License has no personal-use exemption; runtime fetched-on-demand, never committed).
 Handover for continuation: **docs/superpowers/plans/2026-11-01-github-ci-release-showcase.md**, **docs/OPTIMIZATION-PLAN.md**, **docs/HANDOVER.md**, **docs/PARITY-SPEC.md**, **docs/PARITY-PLAN.md**, **docs/SPINE-SPIKE.md**.
 Test model (owner, 2026-10-30): **gaoxiong_7** replaces aersasi_3 (Alsace, broken) for all
@@ -10,6 +22,59 @@ tests and screenshots; the web viewer's default `?model=` is now gaoxiong_7. See
 Popup cross-check set (owner, 2026-10-31): antu_2 (Azuchi elevator — primary), benningdun_2, wuqi_3.
 
 ## Done (verified)
+- Interaction rules ported from the game's Lua (branch feat/v3-interaction, 2026-12-23, [docs/GAME-LOGIC.md](docs/GAME-LOGIC.md)).
+  `web/engine/game.js` replaces `triggers.js`, `state.js`, `params.js`; the "click switches at once" policy below is
+  gone. Cause of the dead hints: the old engine read a zone's `enable`/`ignore` as its own condition, while the game
+  installs them as global lists after the zone fires (gaoxiong_7 at rest: 51 of 76 zone hints were refused).
+- v3 interaction (branch feat/v3-interaction, 2026-12-23). Policy: PARITY-SPEC P0-1 (AC-1.4) and P0-2.
+  - Clicks: a click-only zone fires on the press, one that can also be dragged on the release; a click during a
+    motion cuts it at once and first applies the state change it still owed. `web/engine/{triggers,state}.js`.
+    Fixed on the way: zones that share the action name `idle` (ten on antu_2) all took the last one's pose; after a
+    `revertIdle` the page stayed "busy"; every click rebuilt all badges.
+  - Part opacity curves are applied. The library stops reading a motion at the first curve out of its expected
+    order and the game's files are unsorted: 624 local motions lost part curves and **1577 motions of 149 models
+    lost parameter curves**. `web/engine/handover.js` sorts them, returns parts to their defaults, and eases the
+    parameters of a cut motion to where it would have ended.
+  - Hits test the mesh (`web/engine/hit.js`), top render order first. Skins hide the touch meshes a pose does not
+    offer (63 of 231 models at rest, never all of them, never head/body/special): those are not hit.
+  - Preload (`web/engine/preload.js`). WebKitGTK has no `requestIdleCallback`; a timer stands in.
+  - Mirror: press, move and release go through the cover fit (`wall/mirror.py`, `window.mizu.pointer`).
+  - Catalogue: `scripts/refresh-catalog.py`; 250 skins of 172 ships. New skins: lafei,
+    biaoqiang, lingbo, xuefeng, mingshi, z23, nabulesi_3, moluotuofu_2, and aerbien_5, kongxiang_2, nuomandi_2, which
+    the CDN serves but its catalogue lacks (`l2d_extra.json`). Each: manifest verified, textures decoded, every motion
+    loaded, looked at in idle and after one click. The first six are half figures by design. kongxiang_2 has no
+    background id, so white shows beside its scene. No extractor was needed.
+  - Fixed: `load_config` without a config file, the prop menu (`isTakao`), names from model files in innerHTML.
+  - (Measured before the game's rules were ported; a click during a motion is now refused. Not re-measured.)
+  - Click latency, `node tests/probe/p3_latency.mjs`, headless Chrome on the Intel GPU, game closed, but other
+    work on the machine (load 5 to 10). Firing event to the end of the first frame in which the new motion has
+    weight, ms, median (min-max), three runs of all zones a click can reach at rest (3 on gaoxiong_7, 4 on antu_2):
+
+    | | master | branch |
+    |---|---|---|
+    | gaoxiong_7 cold | 42 (41-67) | 42 (40-45) |
+    | gaoxiong_7 warm | 25 (23-26) | 26 (23-40) |
+    | antu_2 cold | 43 (42-144) | 44 (42-110) |
+    | antu_2 warm | 27 (26-144) | 28 (27-47) |
+    | antu_2 touch_idle1 (from drags[]) cold / warm | 143 / 143 | 44 / 27 |
+
+    Head, body and special never had the 100 ms wait, so they were already fast on master. Cold is above 50 ms in 3
+    of 12 clicks on antu_2; it only occurs before the preload has reached a motion. Motions fade in: a tenth of the
+    new motion is reached about 100 ms later (126 to 145 ms). The 50 ms goal is not
+    proven: 3 and 4 zones instead of ten, and not measured: the wallpaper host, the mirror, zones that fire on the
+    release. The host itself has not run on this branch.
+  - Cost, same conditions, three runs: tick with tips off 0.05 ms on master and branch (gaoxiong_7). Hover:
+    0.037 ms per pointer event on master; 0.021 ms per event plus 0.005 ms once per frame on the branch.
+    Tick with tips on: gaoxiong_7 1.23 and 1.34 ms on master (two sets), 1.51 ms (1.27-1.64) on the branch, no gain;
+    baifeng_3 1.87 and 1.31 ms on master, 0.73 ms on the branch, which leaves out hidden zones.
+  - Memory of the WebKitGTK web process, baifeng_3 with all 83 motions loaded, off-screen: 298 to 376 MB PSS, +78 MB
+    (limit 150), so everything is preloaded. One run.
+  - Tests at the last code change: unit and xfce 101 of 101; `node tests/probe/run-all.mjs` 19 of 19 (Intel GPU).
+    The latency probe is not part of it and ends with FAIL on antu_2 because of the cold clicks above.
+  - Open: 284 zones of 40 models carry an `enable` list without the resting `idle` group (272 are clicks with an
+    action); they never answer at rest. Type-10 follow-ups watch the group `idle` by index and are only fed
+    non-idle motions, so they never fire. The new skins have no `data/words` files: no lines or voice until
+    `scripts/build-words.py` runs.
 - Branch merge & Interaction Parity (merged cleanly to `master`, AC sweep `node tests/probe/run-all.mjs` = 12/12 PASS, unit `node --test tests/unit/` = 48/48):
   - Fast-forward merge of `feat/interaction-parity` into `master` preserving all 16 parity commits.
   - P0-1 hit-testing no longer depends on the tips overlay (bounds computed lazily/per-tick
@@ -89,7 +154,7 @@ Popup cross-check set (owner, 2026-10-31): antu_2 (Azuchi elevator — primary),
   damage discipline, IPC, ctl, config). Committed in the R0.1 baseline.
 - Native Cubism renderer built (SDK 5-r.3 + LINUX_GLES2 vendor patch);
   renders *something* but rest pose is exploded → parked (PLAN §9-P).
-- Assets mirrored: `~/.local/share/mizu/l2d/abeikelongbi_3` (MilkyLan),
+- Assets mirrored: `~/.local/share/mizu/l2d/abeikelongbi_3` (a mirror that is gone since),
   `~/.local/share/mizu/l2d/aersasi_3` (nagami CDN, 40 MB, full touch_idle
   set + animator.json + skins.json with 66 drags).
 - nagami.moe data layer reverse-engineered and documented (PLAN §5);

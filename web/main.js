@@ -22,6 +22,9 @@
 // R1c.2: model switching without reload (loadModel) driven by picker.js; the
 // current prefab lives in ?model= so a reload keeps it.
 let MODEL = new URLSearchParams(location.search).get('model') || 'gaoxiong_7';
+// The library skips PartOpacity curves unless told otherwise; about one local
+// motion in six has them.
+PIXI.live2d.CubismConfig.setOpacityFromMotion = true;
 const app = new PIXI.Application({
     backgroundAlpha: 0,
     resizeTo: window,
@@ -382,17 +385,13 @@ function setLock(locked, save = true) {
 
 let currentSkins = null;
 
-// ---------- interaction engine (PARITY-PLAN Task 10) ----------
-// The drags[] engine owns pose bookkeeping, trigger recognition and parameter
-// writes; StateManager becomes a thin motion facade over it.
-let engineZones = null;     // { zones, paramListeners, meta, fallbackUsed }
-let engineState = null;     // idle-pose state machine
-let engineTriggers = null;  // pointer recognition + gating
-let engineParams = null;    // param writer (pointer routing lands in Task 11)
+// ---------- interaction engine ----------
+// engine/game.js holds the game's rules; this is its host (docs/GAME-LOGIC.md).
+let game = null;
 let engineLastAction = null;
-let paramDragZone = null;   // zone whose parameter follows the pointer
-let paramDragLastT = 0;
-let pendingParam = null;    // armed on down; starts the drag after real movement
+let acting = null; // { group, t0, started }: the action motion the engine waits for
+let pressed = null; // the pointer holds a zone
+let playingClock = null; // { group, t0 } for animationPlay zones
 
 function readParam(name) {
     if (!model || !name) return 0;
@@ -410,112 +409,127 @@ function writeParam(name, v) {
     if (i >= 0) cm.setParameterValueByIndex(i, v);
 }
 
-function readParamDefault(name) {
-    if (!model || !name) return 0;
-    const cm = model.internalModel.coreModel;
-    const ids = cm?._model?.parameters?.ids;
-    const defs = cm?._model?.parameters?.defaultValues;
-    const i = ids ? ids.indexOf(name) : -1;
-    return i >= 0 ? defs[i] : 0;
+function motionGroupOf(action) {
+    const lower = String(action).toLowerCase();
+    return Object.keys(model?.internalModel.settings.motions || {}).find(g => g.toLowerCase() === lower);
 }
 
-function setPartOpacityByName(name, v) {
-    if (!model || !name) return;
-    const parts = model.internalModel.coreModel?._model?.parts;
-    if (!parts) return;
-    const i = parts.ids.indexOf(name);
-    if (i >= 0) model.internalModel.coreModel.setPartOpacityByIndex(i, v);
+// The game plays an action; false when the model has no such motion.
+function hostPlay(action) {
+    if (!model) return false;
+    const mm = model.internalModel.motionManager;
+    const isIdle = action === 'idle';
+    const group = isIdle ? StateManager.currentIdleGroup : motionGroupOf(action);
+    if (!group) return false;
+    // the library refuses a group that is already current
+    if (group === mm.state.currentGroup) mm.state.complete();
+    forgetFailedLoads(mm, group);
+    acting = isIdle ? null : { group, t0: performance.now(), started: false };
+    model.motion(group, undefined, 3);
+    engineLastAction = lastTap = action;
+    touchActivity();
+    const lineKey = !isIdle && window.MizuDialogue?.keyForAction(action);
+    if (lineKey) dialogue?.say(lineKey);
+    preloadStale = true;
+    return true;
 }
 
-// The engine's fire callback: dialogue + motion through the StateManager
-// facade (which consults the state engine for the pose switch).
-// type-5 removeComList: hide the listed parts while the action plays
-function applyRemoveComList(action, active) {
-    if (!engineParams || !engineZones || !action) return;
-    const a = String(action).toLowerCase();
-    for (const zone of engineZones.zones) {
-        if (zone.trigger && zone.trigger.type === 5 && String(zone.action).toLowerCase() === a) {
-            engineParams.applyVisibility(zone, active);
-        }
+function hostSetIdle(index) {
+    StateManager.applyIdle(index);
+    // with no action motion about to end into it, the new idle starts now
+    if (model && !acting) model.motion(StateManager.currentIdleGroup, undefined, 3);
+}
+
+// Written after the motion and before the mesh update; the library restores the
+// motion's own values afterwards, so additive writes do not pile up.
+function writeGameParams() {
+    if (!game || !model) return;
+    const core = model.internalModel.coreModel;
+    const ids = core._model.parameters.ids;
+    for (const { name, value, mode } of game.values()) {
+        const i = ids.indexOf(name);
+        if (i < 0) continue;
+        if (mode === 2) core.setParameterValueByIndex(i, core.getParameterValueByIndex(i) + value);
+        else if (mode === 3) core.setParameterValueByIndex(i, core.getParameterValueByIndex(i) * value);
+        else core.setParameterValueByIndex(i, value);
     }
 }
 
-function engineFire(zone, action) {
-    void zone;
-    if (!action) return;
-    lastTap = action;
-    engineLastAction = action;
-    const lineKey = window.MizuDialogue?.keyForAction(action);
-    if (lineKey) dialogue?.say(lineKey);
-    StateManager.playAction(action);
+// The action motion is over when the library has moved on or its time is up.
+function watchActing(now) {
+    if (!acting || !model) return;
+    const mm = model.internalModel.motionManager;
+    const current = mm.state.currentGroup;
+    const length = mm.__mizuDurations?.[acting.group];
+    if (current === acting.group && !acting.started) {
+        acting.started = true;
+        acting.t0 = now;
+    }
+    const over = acting.started
+        ? current !== acting.group || now - acting.t0 > (length > 0 ? length : 20000) // never stay locked
+        : now - acting.t0 > 8000; // it never loaded
+    if (!over) return;
+    // the library refuses a group that is still current (touch_idleN as the new idle)
+    const sameAsIdle = acting.group === StateManager.currentIdleGroup;
+    if (sameAsIdle) mm.state.complete();
+    acting = null;
+    game?.finish();
+    if (sameAsIdle || mm.state.currentGroup !== StateManager.currentIdleGroup) {
+        model.motion(StateManager.currentIdleGroup, undefined, 3);
+    }
+    preloadStale = true;
+    StateManager.updateUi();
+    refreshResetHotspot();
+}
+
+function motionProgress(now) {
+    const mm = model.internalModel.motionManager;
+    const current = mm.state.currentGroup;
+    if (current === undefined) return null;
+    if (playingClock?.group !== current) playingClock = { group: current, t0: now };
+    const length = mm.__mizuLengths?.[current];
+    if (!(length > 0)) return null;
+    // animator state names: idle, idle1, idle2...
+    const name = current === StateManager.currentIdleGroup && acting?.group !== current
+        ? 'idle' + (StateManager.currentState || '') : current.toLowerCase();
+    const t = (now - playingClock.t0) / length;
+    // an action plays once, so it stays at its end; an idle loops
+    return { group: name, normalized: acting?.group === current ? Math.min(1, t) : t % 1 };
+}
+
+function stepGame(now, dtMs) {
+    if (!game) return;
+    watchActing(now);
+    const focus = model.internalModel.focusController;
+    game.step(dtMs, { motion: motionProgress(now), reactPos: focus ? { x: focus.x, y: focus.y } : null });
+}
+
+// Head, body, special and ↺: hotspots that no drags[] entry describes.
+function clickDirect(h) {
+    if (!game) return;
+    if (h.isReset) {
+        lastTap = engineLastAction = h.action;
+        StateManager.reset();
+        return;
+    }
+    game.play(h.action);
 }
 
 function setupInteractionEngine(skins) {
-    const drawableIds = model.internalModel.getDrawableIDs();
-    const motionGroups = Object.keys(model.internalModel.settings.motions || {});
-    const flags = placementIndex && placementIndex.skins ? placementIndex.skins[MODEL] : undefined;
-    const reg = window.MizuEngine.buildZones({ skins, flags, drawableIds, motionGroups });
-    engineZones = { ...reg, fallbackUsed: reg.zones.length === 0 };
-    const allZones = [...reg.zones, ...reg.paramListeners];
-
-    engineState = window.MizuEngine.createStateEngine({
-        zones: allZones,
-        idleMotions: StateManager.idleMotions,
-        ctx: {
-            // low-level hooks only — StateManager orchestrates the facade
-            playMotion(group) { if (model) model.motion(group, 0, 3); },
-            setIdleGroup(group) { if (model) model.internalModel.motionManager.groups.idle = group; },
-            playingGroup() { return model ? model.internalModel.motionManager.state.currentGroup : undefined; },
-            now: () => performance.now(),
+    game = window.MizuEngine.createGame({
+        drags: skins?.drags ?? [],
+        host: {
+            play: hostPlay, setIdle: hostSetIdle, getParam: readParam,
+            has: (action) => action === 'idle' || motionGroupOf(action) !== undefined,
         },
     });
-
-    engineTriggers = window.MizuEngine.createTriggerEngine({
-        zones: reg.zones,
-        ctx: {
-            paramValue: readParam,
-            // motion + interaction-voice window both read as busy; type-6
-            // zones bypass inside the engine (spec decision 1)
-            isMotionPlaying: () => interactionBusy(),
-            canFire: (zone) => (engineState ? engineState.canFire(zone) : true),
-            now: () => performance.now(),
-            fire: engineFire,
-        },
-    });
-
-    engineParams = window.MizuEngine.createParamEngine({
-        zones: allZones,
-        core: {
-            getParam: readParam,
-            setParam: writeParam,
-            defaultValue: readParamDefault,
-            setPartOpacity: setPartOpacityByName,
-        },
-        ctx: {
-            now: () => performance.now(),
-            setIdleByIndex: (n) => StateManager.setState(n),
-            // relations 103 write values by actionList step (sequence position)
-            actionIndex: () => {
-                const step = StateManager.activeSequence?.step;
-                return Number.isFinite(step) && step > 0 ? step - 1 : -1;
-            },
-        },
-    });
-
-    if (engineZones.fallbackUsed) {
-        console.log('[mizu-engine] no drags zones resolved; Touch* fallback active for', MODEL);
-    }
-
+    model.internalModel.on('beforeModelUpdate', writeGameParams);
     window.__mizu.engine = {
-        get zones() { return engineZones ? engineZones.zones : []; },
-        get paramOnly() { return engineZones ? engineZones.paramListeners.length : 0; },
-        get total() { return engineZones ? engineZones.meta.total : 0; },
-        get fallbackUsed() { return !!(engineZones && engineZones.fallbackUsed); },
-        state: () => (engineState ? engineState.describe() : null),
+        get zones() { return game?.zones ?? []; },
+        hint: (zone) => game?.hint(zone) ?? null,
+        state: () => game?.state() ?? null,
+        values: () => game?.values() ?? [],
         get lastAction() { return engineLastAction; },
-        canFire: (zone) => (engineState ? engineState.canFire(zone) : true),
-        stats: () => (engineTriggers ? engineTriggers.stats() : null),
-        get paramEngine() { return engineParams; },
     };
 }
 
@@ -533,7 +547,6 @@ const CAMERA_PARAM_NAMES = [
 ];
 const CAMERA_RESTORE_MS = 300;
 let motionWasPlaying = false;
-let motionWasPlayingGroup = null;
 let motionTouchedCamera = new Set();
 let cameraRestore = null; // { start: Map(paramIndex -> value), t0 }
 
@@ -550,6 +563,34 @@ function trackMotionCameraTouch() {
     }
 }
 
+// Hands the model over from motion to motion: see engine/handover.js. The
+// defaults are read before the first update, while no motion has written yet.
+let motionHandover = null;
+
+function setupMotionHandover(m) {
+    const parts = m.internalModel.coreModel._model.parts;
+    const defaults = Float32Array.from(parts.opacities);
+    motionHandover = window.MizuEngine.createHandover({
+        resetPart(id) {
+            const i = parts.ids.indexOf(id);
+            if (i >= 0) m.internalModel.coreModel.setPartOpacityByIndex(i, defaults[i]);
+        },
+        readParam,
+        writeParam,
+    });
+    const mm = m.internalModel.motionManager;
+    let previous = null;
+    mm.on('motionStart', (group, index) => { // emitted before the old motion is dropped
+        const data = mm.motionGroups[group]?.[index]?._motionData;
+        window.MizuEngine.orderCurves(data);
+        // an idle has no end to be cut short of
+        const cut = previous !== null && !/^(idle\d*|effect)$/i.test(previous) && !mm.isFinished();
+        motionHandover.begin(window.MizuEngine.curvesOf(data), { cut, now: performance.now() });
+        previous = group;
+            activeMotionSince = null; // the same group can start again
+    });
+}
+
 // Motion loop policy (nagami parity): touch/main/event motions play ONCE and
 // the runtime falls back to the current idle group afterwards — many AL touch
 // motions ship Loop=true (e.g. gaoxiong_7 touch_head, 15.2 s), which would
@@ -561,6 +602,7 @@ function applyMotionLoopPolicy(m, animatorFades) {
     const mm = m.internalModel.motionManager;
     if (!mm || mm.__mizuLoopPolicy) return;
     mm.__mizuDurations = {};
+    mm.__mizuLengths = {}; // without the fades: animationPlay rates
     const origCreate = mm.createMotion.bind(mm);
     mm.createMotion = async (file, group, index) => {
         const motion = await origCreate(file, group, index);
@@ -571,6 +613,7 @@ function applyMotionLoopPolicy(m, animatorFades) {
                 ?? 0) * 1000
                 + ((motion._fadeInSeconds ?? 0) + (motion._fadeOutSeconds ?? 0)) * 1000;
             mm.__mizuDurations[group] = d;
+            mm.__mizuLengths[group] = (motion._loopDurationSeconds ?? motion._motionData?.duration ?? 0) * 1000;
             if (!LOOPING_GROUP.test(group)) {
                 if (typeof motion.setLoop === 'function') motion.setLoop(false);
                 else motion.isLoop = false;
@@ -583,6 +626,53 @@ function applyMotionLoopPolicy(m, animatorFades) {
         return motion;
     };
     mm.__mizuLoopPolicy = true;
+}
+
+// ---------- loading motions before they are clicked ----------
+let preloader = null;
+let preloadStale = false; // the pose changed: other zones are usable now
+
+// WebKitGTK, where the wallpaper runs, may lack requestIdleCallback.
+const inIdleTime = typeof window.requestIdleCallback === 'function'
+    ? (fn) => window.requestIdleCallback(fn, { timeout: 1000 })
+    : (fn) => setTimeout(fn, 60);
+
+// The library remembers a failed load twice, as null in motionGroups and as a
+// finished task, and would never fetch the file again.
+function forgetFailedLoads(mm, group) {
+    const list = mm.motionGroups[group] ?? [];
+    list.forEach((motion, i) => {
+        if (motion !== null) return;
+        delete list[i];
+        delete PIXI.live2d.Live2DFactory.motionTasksMap.get(mm)?.[group]?.[i];
+    });
+}
+
+async function loadMotionGroup(mm, group) {
+    forgetFailedLoads(mm, group);
+    let ok = true;
+    for (let i = 0; !mm.destroyed && i < (mm.definitions[group]?.length ?? 0); i++) {
+        if (!await mm.loadMotion(group, i)) ok = false;
+    }
+    return ok;
+}
+
+function motionLoadOrder() {
+    const zones = hotspots.map(h => ({
+        actions: [h.action, ...(h.zone?.trigger?.actionList ?? []).map(step => step?.action), h.zone?.trigger?.last].flat(),
+        usable: h.index < 0 || (isMeshShown(h.index) && (!h.zone || game.hint(h.zone) !== null)),
+    }));
+    return window.MizuEngine.preloadOrder(zones, Object.keys(model.internalModel.settings.motions || {}));
+}
+
+function setupPreload(m) {
+    const mm = m.internalModel.motionManager;
+    preloader = window.MizuEngine.createPreloader({
+        order: Object.keys(m.internalModel.settings.motions || {}),
+        load: (group) => loadMotionGroup(mm, group),
+        idle: inIdleTime,
+    });
+    preloadStale = true; // the first tick knows which zones are shown, and starts it
 }
 
 // animator.json (mirrored per prefab): layers[].anyState[{to, duration}] —
@@ -607,30 +697,23 @@ async function loadAnimatorFades(prefab) {
     }
 }
 
-// Interaction gate (spec decision 1): while a non-idle motion plays, or the
-// interaction's own voice is still inside its reading window, further triggers
-// are ignored — clicks never cut a running animation + voice. The voice branch
-// expires with the bubble (dialogue.busyUntil) so a stalled audio element can
-// never lock interactions permanently (AC-2.5). Type-6 zones may bypass.
+// True while a non-idle motion plays, or the interaction's own voice is still
+// inside its reading window. A click then interrupts; hold and drag triggers
+// and idle chatter wait. The voice branch expires with the bubble
+// (dialogue.busyUntil), so a stalled audio element cannot hold them forever
+// (AC-2.5).
 function interactionBusy() {
     if (!model) return false;
-    const mm = model.internalModel.motionManager;
-    if (mm.state.currentGroup !== undefined && mm.state.currentGroup !== StateManager.currentIdleGroup) return true;
+    if (game?.state().playing) return true;
     if (dialogue && performance.now() < (dialogue.busyUntil ?? 0)) return true;
     return false;
 }
 
 const StateManager = {
-    currentState: 0,
+    currentState: 0, // the game's idle index
     currentIdleGroup: 'idle',
     baseIdleGroup: 'idle',
-    activeSequence: null, // mirrored from the interaction engine
-    idleMotions: new Map(), // stateIndex -> motionGroupName
-    currentSequenceOffset: { x: 0, y: 0 },
-
-    getSequenceOffset() {
-        return this.currentSequenceOffset || { x: 0, y: 0 };
-    },
+    idleMotions: new Map(), // idle index -> motion group
 
     restoreDefaults() {
         if (!model?.internalModel?.coreModel?._model?.parameters) return;
@@ -641,107 +724,58 @@ const StateManager = {
         }
     },
 
-    init(skins) {
-        void skins;
+    init() {
         this.currentState = 0;
-        this.activeSequence = null;
-        this.currentSequenceOffset = { x: 0, y: 0 };
         this.idleMotions.clear();
-
         const motions = Object.keys(model?.internalModel?.settings?.motions || {});
         this.baseIdleGroup = motions.find(k => k.toLowerCase() === 'idle') || 'idle';
         this.currentIdleGroup = this.baseIdleGroup;
         this.idleMotions.set(0, this.baseIdleGroup);
-
-        for (const m of motions) {
-            const idleMatch = m.match(/^idle(\d+)$/i);
-            if (idleMatch) {
-                const idx = parseInt(idleMatch[1], 10);
-                this.idleMotions.set(idx, m);
-            }
-            const touchIdleMatch = m.match(/^touch_idle(\d+)$/i);
-            if (touchIdleMatch) {
-                const idx = parseInt(touchIdleMatch[1], 10);
-                if (!this.idleMotions.has(idx)) {
-                    this.idleMotions.set(idx, m);
-                }
+        // idleN is the pose; a skin without one loops touch_idleN instead
+        for (const pattern of [/^idle(\d+)$/i, /^touch_idle(\d+)$/i]) {
+            for (const m of motions) {
+                const match = m.match(pattern);
+                if (match && !this.idleMotions.has(Number(match[1]))) this.idleMotions.set(Number(match[1]), m);
             }
         }
-
-        if (skins && Array.isArray(skins.drags)) {
-            // pose bookkeeping lives in the interaction engine; init only keeps
-            // the idle-group synthesis (above) and the runtime idle pointer
-            void skins;
-        }
-
-        if (model) {
-            model.internalModel.motionManager.groups.idle = this.baseIdleGroup;
-        }
+        if (model) model.internalModel.motionManager.groups.idle = this.baseIdleGroup;
         this.updateUi();
     },
 
-    // Mirror the engine's pose state onto the facade fields the rest of the
-    // file (tick, UI, ctl status) reads.
-    syncFromEngineState() {
-        if (!engineState || !model) return;
-        const d = engineState.describe();
-        this.currentState = d.state;
-        this.currentIdleGroup = d.idleGroup;
-        this.currentSequenceOffset = d.offset;
-        this.activeSequence = d.sequence;
-        model.internalModel.motionManager.groups.idle = d.idleGroup;
+    applyIdle(index) {
+        this.currentState = index;
+        this.currentIdleGroup = this.idleMotions.get(index) ?? this.baseIdleGroup;
+        if (model) model.internalModel.motionManager.groups.idle = this.currentIdleGroup;
+        preloader?.promote(this.currentIdleGroup);
+        preloadStale = true;
+        this.updateUi();
+        refreshResetHotspot();
     },
 
+    // the menus and the control API play anything, as the game's skin viewer does
     playAction(action) {
-        touchActivity();
-        if (!model) return false;
-        const actLower = action.toLowerCase();
-
-        // Pose groups played without a matching zone (locked-tap advance, ctl
-        // motion) settle into that pose — synthesize the state so the busy
-        // gate releases when the looping pose motion takes over.
-        const poseMatch = /^(?:idle|touch_idle)(\d+)$/i.exec(actLower);
-        const zoneMatches = engineZones && engineZones.zones.some(z => (z.action || '').toLowerCase() === actLower);
-        if (poseMatch && engineState && !zoneMatches) {
-            engineState.setState(parseInt(poseMatch[1], 10));
-        }
-        if (engineState) engineState.onActionFired(actLower);
-        this.syncFromEngineState();
-
-        const started = model.motion(action, undefined, 3);
-        applyRemoveComList(actLower, true);
-        this.updateUi();
-        try { buildHotspots(); } catch (err) { console.error('[mizu] buildHotspots error:', err); }
-        return started;
+        return game ? game.force(action) : false;
     },
 
+    // ▶: use the first zone that would play the next step of a sequence
     next() {
-        if (this.activeSequence?.nextAction) {
-            return this.playAction(this.activeSequence.nextAction);
-        }
-        const motions = Object.keys(model?.internalModel?.settings?.motions || {});
-        const first = motions.find(m => m.toLowerCase() === 'touch_drag1') ||
-                      motions.find(m => m.toLowerCase() === 'touch_idle1');
-        if (first) return this.playAction(first);
-        return false;
+        const hotspot = hotspots.find(h => h.zone && game?.hint(h.zone) === 'click'
+            && /^touch_(drag|idle)/i.test(h.zone.trigger.action ?? ''));
+        if (!hotspot) return false;
+        game.press(hotspot.zone.part, 0, 0);
+        game.release(0, 0);
+        return true;
     },
 
     reset() {
-        if (engineState) engineState.reset();
-        if (engineParams) engineParams.resetParams();
-        this.currentState = 0;
-        this.activeSequence = null;
-        this.currentIdleGroup = this.baseIdleGroup;
-        this.currentSequenceOffset = { x: 0, y: 0 };
+        acting = null;
+        game?.reset();
+        this.applyIdle(0);
         this.restoreDefaults();
+        motionHandover?.reset();
         cameraRestore = null;
         motionTouchedCamera.clear();
-        if (model) {
-            model.internalModel.motionManager.groups.idle = this.baseIdleGroup;
-            model.motion(this.baseIdleGroup, undefined, 3);
-        }
-        this.updateUi();
-        try { buildHotspots(); } catch (err) { console.error('[mizu] buildHotspots error:', err); }
+        if (model) model.motion(this.baseIdleGroup, undefined, 3);
     },
 
     setState(target) {
@@ -750,19 +784,10 @@ const StateManager = {
             this.reset();
             return true;
         }
-        const motions = Object.keys(model.internalModel.settings.motions || {});
-        const idleGroup = this.idleMotions.get(target) ||
-                          motions.find(m => m.toLowerCase() === `idle${target}`) ||
-                          motions.find(m => m.toLowerCase() === `touch_idle${target}`);
-        if (!idleGroup) return false;
-
-        // the engine owns the bookkeeping and plays the pose motion via its
-        // low-level ctx hooks; the facade mirrors + refreshes the UI
-        const ok = engineState ? engineState.setState(target) : false;
-        if (!ok) return false;
-        this.syncFromEngineState();
-        this.updateUi();
-        try { buildHotspots(); } catch (err) { console.error('[mizu] buildHotspots error:', err); }
+        if (!game || !this.idleMotions.has(target)) return false;
+        acting = null;
+        game.finish();
+        game.setIdle(target);
         return true;
     },
 
@@ -772,7 +797,7 @@ const StateManager = {
         if (stepBtn) {
             if (this.currentState > 0) {
                 stepBtn.classList.add('active');
-                stepBtn.setAttribute('title', `Next interaction: ${this.activeSequence?.nextAction || 'Finish'} (Bước tiếp theo)`);
+                stepBtn.setAttribute('title', 'Next interaction (Bước tiếp theo)');
             } else {
                 stepBtn.classList.remove('active');
                 stepBtn.setAttribute('title', 'Start interaction sequence (Bắt đầu chuỗi tương tác)');
@@ -851,6 +876,28 @@ function easeOutBack(p) {
     return 1 + c3 * Math.pow(p - 1, 3) + c1 * Math.pow(p - 1, 2);
 }
 
+
+// Part ids and motion names come from downloaded model files, so labels are
+// always set as text.
+function textElement(tag, className, ...content) {
+    const el = document.createElement(tag);
+    el.className = className;
+    el.append(...content); // strings become text nodes
+    return el;
+}
+
+function menuButton({ icon, title, sub, tag, active = false }, onClick) {
+    const btn = textElement('button', `costume-item-btn${active ? ' active' : ''}`,
+        textElement('div', 'costume-left',
+            textElement('span', 'costume-icon', icon),
+            textElement('div', 'costume-info',
+                textElement('span', 'costume-title', title),
+                textElement('span', 'costume-sub', sub))),
+        textElement('span', 'costume-tag', tag));
+    btn.type = 'button';
+    btn.addEventListener('click', onClick);
+    return btn;
+}
 
 const PropManager = {
     isOpen: false,
@@ -977,12 +1024,12 @@ const PropManager = {
     renderExpressions() {
         const grid = document.getElementById('expression-grid');
         if (!grid) return;
-        grid.innerHTML = '';
+        grid.replaceChildren();
         for (const exp of this.expressions) {
-            const btn = document.createElement('button');
-            btn.className = `exp-btn ${this.activeExpression === exp.id ? 'active' : ''}`;
+            const btn = textElement('button', `exp-btn ${this.activeExpression === exp.id ? 'active' : ''}`,
+                textElement('span', 'exp-emoji', exp.icon),
+                textElement('span', 'exp-label', currentLang === 'vi' ? exp.vi : exp.en));
             btn.type = 'button';
-            btn.innerHTML = `<span class="exp-emoji">${exp.icon}</span><span class="exp-label">${currentLang === 'vi' ? exp.vi : exp.en}</span>`;
             btn.addEventListener('click', () => {
                 this.setExpression(exp.id);
             });
@@ -993,8 +1040,8 @@ const PropManager = {
     renderCostumes() {
         const list = document.getElementById('costume-list');
         if (!list || !model) return;
-        list.innerHTML = '';
-        
+        list.replaceChildren();
+
         const cm = model.internalModel?.coreModel;
         const motions = model.internalModel?.settings?.motions || {};
         const motionKeys = Object.keys(motions);
@@ -1029,67 +1076,44 @@ const PropManager = {
         }
 
         for (const p of poses) {
-            const btn = document.createElement('button');
-            btn.className = 'costume-item-btn';
-            btn.type = 'button';
-            btn.innerHTML = `
-                <div class="costume-left">
-                    <span class="costume-icon">${p.icon}</span>
-                    <div class="costume-info">
-                        <span class="costume-title">${currentLang === 'vi' ? p.vi : p.en}</span>
-                        <span class="costume-sub">${p.act}</span>
-                    </div>
-                </div>
-                <span class="costume-tag">${p.tag}</span>
-            `;
-            btn.addEventListener('click', () => {
-                StateManager.playAction(p.act);
-            });
-            list.appendChild(btn);
+            list.append(menuButton({
+                icon: p.icon, title: currentLang === 'vi' ? p.vi : p.en, sub: p.act, tag: p.tag,
+            }, () => StateManager.playAction(p.act)));
         }
 
         // 2. Detachable Costumes, Accessories & Environment Props
         if (cm?._model?.parts) {
             const parts = cm._model.parts;
-            let propToggles = [];
+            const propToggles = [];
+            const partKeywords = [
+                { rx: /coat|jacket|mantle|cape|outer|waitao|dayi/i, icon: '🧥', vi: 'Áo khoác / Áo choàng', en: 'Coat / Jacket' },
+                { rx: /dress|skirt|qunzi/i, icon: '👗', vi: 'Váy / Trang phục', en: 'Dress / Skirt' },
+                { rx: /cloth|swim|bikini|apron/i, icon: '🎽', vi: 'Trang phục rời', en: 'Detachable Outfit' },
+                { rx: /glass|glasses|megane|yanjing/i, icon: '👓', vi: 'Kính mắt', en: 'Glasses' },
+                { rx: /hat|cap|maozi|mask|crown|halo/i, icon: '👒', vi: 'Mũ / Phụ kiện đầu', en: 'Hat / Headwear' },
+                { rx: /horn|ear|tail|wing|chibang/i, icon: '🦊', vi: 'Tai / Đuôi / Cánh', en: 'Ears / Tail / Wings' },
+                { rx: /shoe|sock|glove|sleeve/i, icon: '🧤', vi: 'Găng tay / Giày tất', en: 'Gloves / Footwear' },
+                { rx: /chair|table|bed|desk|sofa|yizi|zhuozi/i, icon: '🪑', vi: 'Bàn ghế / Nội thất', en: 'Furniture' },
+                { rx: /umbrella|phone|card|cup|bottle|drink|food|daoju/i, icon: '🌂', vi: 'Đạo cụ cầm tay', en: 'Held Prop' },
+                { rx: /board|screen|stand|deco/i, icon: '📋', vi: 'Bảng / Biển trang trí', en: 'Decor Board' },
+                { rx: /mascot|pet|cat|bird/i, icon: '🐥', vi: 'Thú cưng / Linh vật', en: 'Pet / Mascot' },
+                { rx: /bg|back|front|beijing/i, icon: '🖼️', vi: 'Phông nền / Khung cảnh', en: 'Background / Scene' },
+                { rx: /rigging|weapon|gun|sword|shield/i, icon: '⚓', vi: 'Trang bị chiến hạm', en: 'Ship Rigging / Weapon' },
+            ];
 
-            if (isTakao) {
-                propToggles = [
-                    { partIds: ['Part114', 'Part115'], icon: '📋', vi: 'Bảng Manjuu Casting', en: 'Manjuu Casting Stand' },
-                    { partIds: ['Part110', 'Part111', 'Part112', 'Part113'], icon: '🪑', vi: 'Bàn ghế Studio', en: 'Studio Furniture' },
-                    { partIds: ['Part118'], icon: '🖼️', vi: 'Phông nền phòng Studio', en: 'Studio Backdrop' }
-                ];
-            } else {
-                const partKeywords = [
-                    { rx: /coat|jacket|mantle|cape|outer|waitao|dayi/i, icon: '🧥', vi: 'Áo khoác / Áo choàng', en: 'Coat / Jacket' },
-                    { rx: /dress|skirt|qunzi/i, icon: '👗', vi: 'Váy / Trang phục', en: 'Dress / Skirt' },
-                    { rx: /cloth|swim|bikini|apron/i, icon: '🎽', vi: 'Trang phục rời', en: 'Detachable Outfit' },
-                    { rx: /glass|glasses|megane|yanjing/i, icon: '👓', vi: 'Kính mắt', en: 'Glasses' },
-                    { rx: /hat|cap|maozi|mask|crown|halo/i, icon: '👒', vi: 'Mũ / Phụ kiện đầu', en: 'Hat / Headwear' },
-                    { rx: /horn|ear|tail|wing|chibang/i, icon: '🦊', vi: 'Tai / Đuôi / Cánh', en: 'Ears / Tail / Wings' },
-                    { rx: /shoe|sock|glove|sleeve/i, icon: '🧤', vi: 'Găng tay / Giày tất', en: 'Gloves / Footwear' },
-                    { rx: /chair|table|bed|desk|sofa|yizi|zhuozi/i, icon: '🪑', vi: 'Bàn ghế / Nội thất', en: 'Furniture' },
-                    { rx: /umbrella|phone|card|cup|bottle|drink|food|daoju/i, icon: '🌂', vi: 'Đạo cụ cầm tay', en: 'Held Prop' },
-                    { rx: /board|screen|stand|deco/i, icon: '📋', vi: 'Bảng / Biển trang trí', en: 'Decor Board' },
-                    { rx: /mascot|pet|cat|bird/i, icon: '🐥', vi: 'Thú cưng / Linh vật', en: 'Pet / Mascot' },
-                    { rx: /bg|back|front|beijing/i, icon: '🖼️', vi: 'Phông nền / Khung cảnh', en: 'Background / Scene' },
-                    { rx: /rigging|weapon|gun|sword|shield/i, icon: '⚓', vi: 'Trang bị chiến hạm', en: 'Ship Rigging / Weapon' },
-                ];
-
-                const matchedIndices = new Set();
-                for (let p = 0; p < parts.ids.length; p++) {
-                    const pid = parts.ids[p];
-                    for (const kw of partKeywords) {
-                        if (kw.rx.test(pid) && !matchedIndices.has(p)) {
-                            matchedIndices.add(p);
-                            propToggles.push({
-                                partIds: [pid],
-                                icon: kw.icon,
-                                vi: `${kw.vi} (${pid})`,
-                                en: `${kw.en} (${pid})`
-                            });
-                            break;
-                        }
+            const matchedIndices = new Set();
+            for (let p = 0; p < parts.ids.length; p++) {
+                const pid = parts.ids[p];
+                for (const kw of partKeywords) {
+                    if (kw.rx.test(pid) && !matchedIndices.has(p)) {
+                        matchedIndices.add(p);
+                        propToggles.push({
+                            partIds: [pid],
+                            icon: kw.icon,
+                            vi: `${kw.vi} (${pid})`,
+                            en: `${kw.en} (${pid})`
+                        });
+                        break;
                     }
                 }
             }
@@ -1098,28 +1122,18 @@ const PropManager = {
                 const partIdx = parts.ids.indexOf(pt.partIds[0]);
                 const isVisible = partIdx >= 0 ? cm.getPartOpacityByIndex(partIdx) > 0.5 : true;
 
-                const btn = document.createElement('button');
-                btn.className = `costume-item-btn ${isVisible ? 'active' : ''}`;
-                btn.type = 'button';
-                btn.innerHTML = `
-                    <div class="costume-left">
-                        <span class="costume-icon">${pt.icon || '🪑'}</span>
-                        <div class="costume-info">
-                            <span class="costume-title">${currentLang === 'vi' ? pt.vi : pt.en}</span>
-                            <span class="costume-sub">${isVisible ? (currentLang === 'vi' ? 'Đang hiện' : 'Visible') : (currentLang === 'vi' ? 'Đã ẩn' : 'Hidden')}</span>
-                        </div>
-                    </div>
-                    <span class="costume-tag">${isVisible ? 'ON' : 'OFF'}</span>
-                `;
-                btn.addEventListener('click', () => {
-                    const newVis = !isVisible;
+                const stateLabel = isVisible ? ['Đang hiện', 'Visible'] : ['Đã ẩn', 'Hidden'];
+                list.append(menuButton({
+                    icon: pt.icon, title: currentLang === 'vi' ? pt.vi : pt.en,
+                    sub: stateLabel[currentLang === 'vi' ? 0 : 1],
+                    tag: isVisible ? 'ON' : 'OFF', active: isVisible,
+                }, () => {
                     for (const pid of pt.partIds) {
                         const idx = parts.ids.indexOf(pid);
-                        if (idx >= 0) cm.setPartOpacityByIndex(idx, newVis ? 1 : 0);
+                        if (idx >= 0) cm.setPartOpacityByIndex(idx, isVisible ? 0 : 1);
                     }
                     this.renderCostumes();
-                });
-                list.appendChild(btn);
+                }));
             }
         }
     },
@@ -1189,16 +1203,6 @@ const PropManager = {
     }
 };
 
-// Per-zone cooldown from the skin's own drags data (limitTime is seconds in
-// skins.json); the 1 s fallback only covers zones with no matching entry.
-function dragsLimitTimeMs(skins, part, action) {
-    const drags = skins?.drags;
-    if (!Array.isArray(drags)) return 1000;
-    const hit = drags.find(d => d.part === part || d.trigger?.action === action);
-    const lt = hit?.limitTime;
-    return Number.isFinite(lt) && lt > 0 ? Math.round(lt * 1000) : 1000;
-}
-
 function getIdleBlacklistedParts() {
     const blacklisted = new Set();
     if (currentSkins?.tips?.idleBlackList) {
@@ -1216,7 +1220,7 @@ function getIdleBlacklistedParts() {
 function updateHotspotCounter() {
     const el = document.getElementById('hotspot-counter');
     if (!el) return;
-    const total = engineZones ? engineZones.meta.total : hotspots.filter(h => h.index >= 0).length;
+    const total = game ? game.zones.length : hotspots.filter(h => h.index >= 0).length;
     if (!total) { el.hidden = true; return; }
     const blacklisted = getIdleBlacklistedParts();
     const visible = hotspots.filter(h => h.zone && h.index >= 0 && !blacklisted.has(h.part)).length;
@@ -1227,7 +1231,8 @@ function updateHotspotCounter() {
 function buildHotspots(skins) {
     if (skins !== undefined) currentSkins = skins;
     if (!model) return;
-    badgeLayer.removeChildren();
+    for (const badge of badgeLayer.removeChildren()) badge.destroy({ children: true });
+    setHovered(null);
     hotspots = [];
 
     const groups = Object.keys(model.internalModel.settings.motions || {});
@@ -1236,24 +1241,22 @@ function buildHotspots(skins) {
     // 1. Zones from the interaction engine (one badge per drags entry whose
     // part resolves to a drawable). The old per-skin prop zones are gone —
     // every clickable area now comes from the skin's own data (AC-5.8).
-    const zoneList = engineZones && !engineZones.fallbackUsed ? engineZones.zones : [];
+    const drawableIdList = model.internalModel.getDrawableIDs();
+    const zoneList = (game?.zones ?? []).filter(z => z.part && drawableIdList.includes(z.part));
     for (const zone of zoneList) {
         hotspots.push({
             zone,
-            action: zone.action,
-            index: zone.partIndex,
+            action: [zone.trigger.action].flat()[0] ?? zone.trigger.actionList?.[0]?.action ?? null,
+            index: drawableIdList.indexOf(zone.part),
             part: zone.part,
             label: zone.label,
-            cooldown: zone.limitTimeMs,
-            lastFired: -Infinity,
-            badge: makeBadge(hotspots.length + 1, String(hotspots.length + 1), 'normal'),
         });
     }
     // The assistant touch parts (head/body/special) always respond in the game,
     // but many skins don't list them in drags[] — synthesize them additively
     // unless the data already covers that part or action.
     const drawableIds = model.internalModel.getDrawableIDs();
-    const covered = new Set(zoneList.flatMap(z => [z.part, z.action].filter(Boolean).map(s => s.toLowerCase())));
+    const covered = new Set(zoneList.flatMap(z => [z.part, z.trigger.action].flat().filter(Boolean).map(s => String(s).toLowerCase())));
     const primaryZones = [
         { part: 'TouchHead', action: 'touch_head', labelKey: 'zoneHead' },
         { part: 'TouchBody', action: 'touch_body', labelKey: 'zoneBody' },
@@ -1269,75 +1272,66 @@ function buildHotspots(skins) {
                 index: idx,
                 part: z.part,
                 label: t(z.labelKey),
-                cooldown: dragsLimitTimeMs(currentSkins, z.part, act),
-                lastFired: -Infinity,
-                badge: makeBadge(hotspots.length + 1, String(hotspots.length + 1), 'normal'),
             });
         }
     }
 
-    // 2. Sequence Next & Reset badges (anchored, not mesh-hittable)
-    if (StateManager.currentState === 0) {
-        const drag1 = groupByName.get('touch_drag1');
-        const startAction = drag1 || groupByName.get('touch_idle1');
-        if (startAction) {
-            hotspots.push({
-                zone: null,
-                action: startAction,
-                index: -1,
-                part: 'SequenceStart',
-                label: t('zoneDragStart'),
-                isSequence: true,
-                badgeOffset: { x: 85, y: -10 },
-                cooldown: 1000,
-                lastFired: -Infinity,
-                badge: makeBadge(hotspots.length + 1, '▶', 'next'),
-            });
-        }
-    } else {
-        const nextAction = StateManager.activeSequence?.nextAction;
-        if (nextAction && groups.includes(nextAction)) {
-            const match = nextAction.match(/\d+$/);
-            const stepNum = match ? match[0] : '';
-            hotspots.push({
-                zone: null,
-                action: nextAction,
-                index: -1,
-                part: nextAction,
-                label: `${t('zoneStepNext')} ${stepNum}`.trim(),
-                isSequence: true,
-                badgeOffset: { x: 85, y: -10 },
-                cooldown: 1000,
-                lastFired: -Infinity,
-                badge: makeBadge(hotspots.length + 1, '▶', 'next'),
-            });
-        }
-
-        const resetAction = StateManager.baseIdleGroup;
-        hotspots.push({
-            zone: null,
-            action: resetAction,
-            index: -1,
-            part: 'ResetPose',
-            label: t('zonePoseReset'),
-            isReset: true,
-            badgeOffset: { x: -85, y: 15 },
-            cooldown: 1000,
-            lastFired: -Infinity,
-            badge: makeBadge(hotspots.length + 1, '↺', 'reset'),
-        });
-    }
-
-    updateHotspotCounter();
-    if (tipsToggle) tipsToggle.hidden = hotspots.length === 0;
+    refreshResetHotspot();
     window.__mizu.hotspots = hotspots;
     if (tipsOn) badgeLayer.visible = true;
 }
 
-// Live mesh bbox of a hotspot in model space, or null when the drawable is
-// not currently visible. Normally refreshed per tick for badge positioning,
-// but hit-testing must never depend on the tips overlay, so findHotspotAtPoint
-// fills missing bounds lazily at click time.
+// ↺ (anchored, not mesh-hittable) is there while a pose other than the first is
+// held; the game has the same reset button.
+function refreshResetHotspot() {
+    if (!model) return;
+    const i = hotspots.findIndex(h => h.isReset);
+    const wanted = StateManager.currentState !== 0;
+    if (wanted && i < 0) {
+        hotspots.push({ zone: null, index: -1, badgeType: 'reset', action: StateManager.baseIdleGroup,
+            part: 'ResetPose', label: t('zonePoseReset'), isReset: true, badgeOffset: { x: -85, y: 15 } });
+    } else if (!wanted && i >= 0) {
+        if (hotspots[i] === hoveredHotspot) setHovered(null);
+        hotspots[i].badge?.destroy({ children: true });
+        hotspots.splice(i, 1);
+    }
+    updateHotspotCounter();
+    if (tipsToggle) tipsToggle.hidden = hotspots.length === 0;
+}
+
+// Badges exist only once the tips have been shown.
+function ensureBadges() {
+    hotspots.forEach((h, i) => {
+        if (h.badge) return;
+        const icon = { reset: '↺' }[h.badgeType];
+        h.badge = makeBadge(i + 1, icon ?? String(i + 1), h.badgeType ?? 'normal');
+    });
+}
+
+// Skins hide the touch meshes that a pose does not offer.
+function isMeshShown(index) {
+    const d = model.internalModel.coreModel._model.drawables;
+    return Live2DCubismCore.Utils.hasIsVisibleBit(d.dynamicFlags[index]) && d.opacities[index] > 0;
+}
+
+// Where a zone's hint goes on the screen, or null when its mesh is out of sight.
+function badgePosition(h, view) {
+    const internal = model.internalModel;
+    const vertices = internal.getDrawableVertices(h.index);
+    if (!vertices) return null;
+    const onScreen = new Float32Array(vertices.length);
+    for (let i = 0; i < vertices.length; i += 2) {
+        tempCenter.set(vertices[i], vertices[i + 1]);
+        internal.localTransform.apply(tempCenter, tempLocal);
+        model.toGlobal(tempLocal, tempGlobal);
+        onScreen[i] = tempGlobal.x;
+        onScreen[i + 1] = tempGlobal.y;
+    }
+    return window.MizuEngine.badgeAnchor(onScreen, internal.coreModel._model.drawables.indices[h.index], view);
+}
+
+// Live mesh bbox of a hotspot in model space; null when it has no extent. Hit
+// tests and badges use the mesh itself (engine/hit.js).
 function computeHotspotBounds(h) {
     if (!model || (h.index < 0 && !h.meshIndices)) return null;
     const internal = model.internalModel;
@@ -1356,15 +1350,22 @@ function computeHotspotBounds(h) {
     return { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
 }
 
-// Find hotspot at canvas coordinates: checks visible badge speech bubble first,
-// then falls back to mesh bounds with generous hit padding.
+// An entry without trigger or parameter can never answer, so it must not take a
+// click away from the zone behind it.
+function canAnswer(zone) {
+    return !zone || Boolean(zone.type !== null || zone.param || zone.relations.length);
+}
+
+const HIT_PAD_PX = 12; // how far beside a zone a click may land
+
+function canUse(h) {
+    if (!game) return false;
+    if (h.isReset) return true;
+    return h.zone ? game.hint(h.zone) !== null : game.allowed(h.action);
+}
+
+// Find hotspot at canvas coordinates: visible badges first, then the meshes.
 function findHotspotAtPoint(canvasPt) {
-    for (const h of hotspots) {
-        if (!h.bounds && (h.index >= 0 || h.meshIndices)) {
-            const b = computeHotspotBounds(h);
-            if (b) h.bounds = b;
-        }
-    }
     if (tipsOn) {
         for (const h of hotspots) {
             if (!h.badge || !h.badge.visible) continue;
@@ -1372,36 +1373,42 @@ function findHotspotAtPoint(canvasPt) {
             if (dist <= 28) return h;
         }
     }
-    // Non-mesh zones (isSequence/isReset) have no bounds — when tips are off
+    // Non-mesh zones (↺) have no bounds — when tips are off
     // their badge is hidden, so hit-test by the badge anchor screen position
     // computed on demand (same clamp/offset math as updateHotspots).
     if (!tipsOn && model) {
         const anchorX = Math.max(80, Math.min(window.innerWidth - 80, model.x));
         const anchorY = Math.max(80, Math.min(window.innerHeight - 80, model.y - 50));
         for (const h of hotspots) {
-            if (!h.isSequence && !h.isReset) continue;
+            if (!h.isReset) continue;
             let ox = h.badgeOffset?.x;
             let oy = h.badgeOffset?.y;
-            if (ox === undefined) ox = h.isReset ? -90 : 90;
-            if (oy === undefined) oy = h.isReset ? 25 : -20;
+            if (ox === undefined) ox = -90;
+            if (oy === undefined) oy = 25;
             const targetX = Math.max(40, Math.min(window.innerWidth - 40, anchorX + ox));
             const targetY = Math.max(40, Math.min(window.innerHeight - 40, anchorY + oy));
             const dist = Math.hypot(canvasPt.x - targetX, canvasPt.y - targetY);
             if (dist <= 40) return h;
         }
     }
-    const mPt = model.toModelPosition(canvasPt, tempModelPoint);
-    let best = null;
-    const PADDING = 28; // unified with badge radius 28 — Review Focus #4
+    const internal = model.internalModel;
+    const drawables = internal.coreModel._model.drawables;
+    const perMesh = new Map(); // several zones can sit on one mesh
+    for (const h of hotspots) if (h.index >= 0) perMesh.set(h.index, (perMesh.get(h.index) ?? 0) + 1);
+    const candidates = [];
     for (const h of hotspots) {
-        const b = h.bounds;
-        if (!b || b.w <= 0 || b.h <= 0) continue;
-        const pad = h.isProp ? 35 : PADDING;
-        if (mPt.x < b.x - pad || mPt.x > b.x + b.w + pad ||
-            mPt.y < b.y - pad || mPt.y > b.y + b.h + pad) continue;
-        if (!best || h.isProp || (b.w * b.h < best.bounds.w * best.bounds.h && !best.isProp)) best = h;
+        if (h.index < 0 || !canAnswer(h.zone) || !isMeshShown(h.index)) continue;
+        candidates.push({
+            zone: h,
+            order: drawables.renderOrders[h.index],
+            vertices: internal.getDrawableVertices(h.index),
+            indices: drawables.indices[h.index],
+            ready: perMesh.get(h.index) === 1 || canUse(h),
+        });
     }
-    return best;
+    const p = model.toModelPosition(canvasPt, tempModelPoint);
+    const pxPerUnit = Math.abs(model.worldTransform.a * internal.localTransform.a);
+    return window.MizuEngine.pickZone(p.x, p.y, candidates, HIT_PAD_PX / pxPerUnit);
 }
 
 let tipsTooltipEnabled = readStored('mizu_tooltip_enabled') !== false;
@@ -1431,9 +1438,12 @@ function setHovered(h) {
         return;
     }
     hoveredHotspot = h;
+    if (h?.action && model.internalModel.settings.motions?.[h.action]) preloader?.promote(h.action);
     app.view.style.cursor = h ? 'pointer' : (placementLocked ? 'default' : 'grab');
     if (h && tipsTooltipEnabled) {
-        tipsLabel.textContent = h.label || h.action;
+        const kind = h.zone && game?.hint(h.zone);
+        const verb = currentLang === 'vi' ? { drag: 'Kéo: ', hold: 'Giữ: ' } : { drag: 'Drag: ', hold: 'Hold: ' };
+        tipsLabel.textContent = (verb[kind] ?? '') + (h.label || h.action);
         tipsLabel.hidden = false;
         tipsLabel.style.left = `${pointerGlobal.x}px`;
         tipsLabel.style.top = `${pointerGlobal.y}px`;
@@ -1445,6 +1455,7 @@ function setHovered(h) {
 function updateHotspots() {
     if (!model) return;
     const internal = model.internalModel;
+    ensureBadges();
 
     // Stable character anchor (screen-space torso)
     const anchorX = Math.max(80, Math.min(window.innerWidth - 80, model.x));
@@ -1453,46 +1464,29 @@ function updateHotspots() {
     // Determine blacklisted parts for the current idle pose from skins.json (if defined)
     const blacklisted = getIdleBlacklistedParts();
 
+    const view = { x0: 24, y0: 24, x1: window.innerWidth - 24, y1: window.innerHeight - 24 };
     for (const h of hotspots) {
-        h.isOffscreen = false;
-        const busyNow = interactionBusy();
-        if (blacklisted.has(h.part)) {
+        // a hint is a promise: only what would do something now is marked
+        if (blacklisted.has(h.part) || !canUse(h) || (h.index >= 0 && !isMeshShown(h.index))) {
             h.badge.visible = false;
             continue;
         }
 
-        if (!h.isSequence && !h.isReset && (h.index >= 0 || h.meshIndices)) {
-            const b = computeHotspotBounds(h);
-            if (b) {
-                h.bounds = b;
-                tempCenter.set(b.x + b.w / 2, b.y + b.h / 2);
-                internal.localTransform.apply(tempCenter, tempLocal);
-                model.toGlobal(tempLocal, tempGlobal);
-
-                // Clamp into visible viewport so boundary parts don't incorrectly jump to the cushion
-                const cx = Math.max(35, Math.min(window.innerWidth - 35, tempGlobal.x));
-                const cy = Math.max(35, Math.min(window.innerHeight - 35, tempGlobal.y));
-                h.badge.position.set(cx, cy);
-                h.badge.visible = tipsOn;
-            } else {
-                h.isOffscreen = true;
-            }
-        }
-
-        if (h.isSequence || h.isReset || h.isOffscreen) {
-            let ox = h.badgeOffset?.x;
-            let oy = h.badgeOffset?.y;
-            if (ox === undefined) {
-                ox = h.isReset ? -90 : (h.isSequence ? 90 : 0);
-            }
-            if (oy === undefined) {
-                oy = h.isReset ? 25 : (h.isSequence ? -20 : -80);
-            }
-            const targetX = Math.max(40, Math.min(window.innerWidth - 40, anchorX + ox));
-            const targetY = Math.max(40, Math.min(window.innerHeight - 40, anchorY + oy));
+        if (h.isReset) {
+            const targetX = Math.max(40, Math.min(window.innerWidth - 40, anchorX + h.badgeOffset.x));
+            const targetY = Math.max(40, Math.min(window.innerHeight - 40, anchorY + h.badgeOffset.y));
             h.badge.position.set(targetX, targetY);
-            h.badge.visible = tipsOn;
+        } else {
+            const at = badgePosition(h, view);
+            if (!at) {
+                h.badge.visible = false;
+                continue;
+            }
+            h.badge.position.set(at.x, at.y);
+            h.bounds = computeHotspotBounds(h) ?? h.bounds;
         }
+        h.badge.visible = tipsOn;
+        h.home = { x: h.badge.position.x, y: h.badge.position.y };
 
         const active = h === hoveredHotspot;
         const now = performance.now() / 1000;
@@ -1500,14 +1494,13 @@ function updateHotspots() {
         const sway = Math.sin(now * 2.1 + h.badge.num * 0.55);
         h.badge.bob.y = Math.sin(now * 1.3 + h.badge.num * 0.55) * 1.5;
         h.badge.scale.set((active ? 1.15 : 1) * (1 + sway * 0.035) * pop);
-        // nagami parity: markers go muted while a motion (or interaction voice) plays
-        h.badge.alpha = (active ? 1 : 0.88) * Math.min(pop, 1) * (busyNow ? 0.35 : 1);
+        h.badge.alpha = (active ? 1 : 0.88) * Math.min(pop, 1);
     }
 
     updateHotspotCounter();
 
     // Overlap prevention pass (Spring relaxation: ensures badges never stack)
-    const MIN_DIST = 38;
+    const MIN_DIST = 38, MAX_SHIFT = 40;
     for (let pass = 0; pass < 5; pass++) {
         for (let i = 0; i < hotspots.length; i++) {
             const b1 = hotspots[i].badge;
@@ -1531,14 +1524,28 @@ function updateHotspots() {
             }
         }
     }
-
-    if (pointerGlobal.x >= 0 && !(press && press.dragging)) {
-        setHovered(findHotspotAtPoint(pointerGlobal));
+    // stacked zones fan out, but none leaves what it marks
+    for (const h of hotspots) {
+        if (!h.badge?.visible) continue;
+        const dx = h.badge.position.x - h.home.x, dy = h.badge.position.y - h.home.y;
+        const moved = Math.hypot(dx, dy);
+        if (moved > MAX_SHIFT) {
+            h.badge.position.set(h.home.x + dx * MAX_SHIFT / moved, h.home.y + dy * MAX_SHIFT / moved);
+        }
     }
 }
 
 const DRAG_THRESHOLD = 4;
 let press = null;
+let hoverStale = false; // the pointer moved since the last hover test
+
+// A hover test reads every zone, and a mouse can report several moves per
+// frame: the tick runs one test for all of them, and none at rest.
+function updateHover() {
+    if (!hoverStale || !model) return;
+    hoverStale = false;
+    if (!press?.dragging) setHovered(findHotspotAtPoint(pointerGlobal));
+}
 
 function canvasPoint(e) {
     const r = app.view.getBoundingClientRect();
@@ -1551,27 +1558,12 @@ function setupPointerEvents() {
         touchActivity();
         const p = canvasPoint(e);
         pointerGlobal.copyFrom(p);
-        if (model && gazeFollowEnabled) {
+        hoverStale = true;
+        if (model && gazeFollowEnabled && !game?.ignoresGaze()) {
             model.focus(e.clientX, e.clientY);
         }
-        engineTriggers?.onEvent({ type: 'move', x: p.x, y: p.y, t: performance.now() }, null);
-        if (pendingParam && engineParams && !paramDragZone
-            && Math.hypot(p.x - pendingParam.x, p.y - pendingParam.y) > 4) {
-            engineParams.onDragStart(pendingParam.zone, pendingParam.x, pendingParam.y);
-            paramDragZone = pendingParam.zone;
-            paramDragLastT = performance.now();
-        }
-        if (paramDragZone && engineParams) {
-            const now = performance.now();
-            engineParams.onDragMove(paramDragZone, p.x, p.y, now - paramDragLastT);
-            paramDragLastT = now;
-        }
-        if (placementLocked) {
-            const h = findHotspotAtPoint(p);
-            setHovered(h);
-            return;
-        }
-        if (!press || !model) return;
+        game?.move(p.x, window.innerHeight - p.y);
+        if (placementLocked || !press || !model) return;
         if (!press.dragging) {
             if (Math.hypot(p.x - press.start.x, p.y - press.start.y) <= DRAG_THRESHOLD) return;
             press.dragging = true;
@@ -1589,42 +1581,17 @@ function setupPointerEvents() {
         const h = findHotspotAtPoint(p);
         if (h) {
             press = null;
-            // data zones go through the trigger engine (click recognition,
-            // cooldowns, busy gate, type-6 bypass); the anchored ▶/↺ badges
-            // stay direct UI affordances
+            // the game's y grows upwards
             if (h.zone) {
-                engineTriggers?.onEvent({ type: 'down', x: p.x, y: p.y, t: performance.now() }, h.zone);
-                // parameter-drag zones: arming is deferred until the pointer
-                // actually moves (a plain tap must not pin the param)
-                if (engineParams && (h.zone.param || (h.zone.trigger && h.zone.trigger.type === 13))) {
-                    pendingParam = { zone: h.zone, x: p.x, y: p.y };
-                }
+                pressed = true;
+                game.press(h.zone.part, p.x, window.innerHeight - p.y);
                 return;
             }
-            const now = performance.now();
-            if (now - h.lastFired < h.cooldown) return;
-            if (!h.isReset && interactionBusy()) return;
-            h.lastFired = now;
-            lastTap = h.action;
-            engineLastAction = h.action;
-            if (h.isReset) StateManager.reset();
-            else {
-                const lineKey = window.MizuDialogue?.keyForAction(h.action);
-                if (lineKey) dialogue?.say(lineKey);
-                StateManager.playAction(h.action);
-            }
+            clickDirect(h);
             return;
         }
         if (placementLocked) {
-            // The empty-canvas tap is an interaction too: it must respect the
-            // busy gate (a running animation+voice is never cut) exactly like
-            // zone clicks do.
             if (interactionBusy()) return;
-            // In locked mode: tapping on model advances sequence if in resting sequence
-            if (StateManager.currentState > 0 && StateManager.activeSequence?.nextAction) {
-                StateManager.next();
-                return;
-            }
             model.tap(e.clientX, e.clientY);
             const lineKey = window.MizuDialogue?.keyForAction('touch_body');
             if (lineKey) dialogue?.say(lineKey);
@@ -1636,34 +1603,33 @@ function setupPointerEvents() {
     let lastEmptyTap = 0;
     window.addEventListener('pointerup', (e) => {
         touchActivity();
-        // Tap gesture fallback when hints off (Issue #2 fix):
-        // single tap on empty canvas advances sequence, double-tap resets.
+        // double tap on empty canvas returns to the first pose
         const wasDrag = press?.dragging;
         if (press && !wasDrag) {
             const nowMs = Date.now();
             if (nowMs - lastEmptyTap < 400) {
                 lastEmptyTap = 0;
-                if (StateManager.reset) StateManager.reset();
+                StateManager.reset();
             } else {
                 lastEmptyTap = nowMs;
-                if (!placementLocked && StateManager.currentState > 0 && StateManager.activeSequence?.nextAction) {
-                    if (!interactionBusy()) StateManager.next();
-                }
             }
         }
-        if (engineTriggers) {
+        if (pressed) {
             const p = canvasPoint(e);
-            engineTriggers.onEvent({ type: 'up', x: p.x, y: p.y, t: performance.now() }, null);
+            game?.release(p.x, window.innerHeight - p.y);
+            pressed = null;
         }
-        if (paramDragZone && engineParams) {
-            engineParams.onDragEnd(paramDragZone);
-            paramDragZone = null;
-        }
-        pendingParam = null;
         if (press && press.dragging) {
             canvas.style.cursor = hoveredHotspot ? 'pointer' : 'grab';
             saveView();
         }
+        press = null;
+    });
+
+    // the pointer was taken away: no release will follow
+    window.addEventListener('pointercancel', () => {
+        game?.cancel();
+        pressed = null;
         press = null;
     });
 
@@ -1707,11 +1673,6 @@ function sampleCameraParameters() {
     camX += (getParam('ParamCaraCameraPositionX') + getParam('ParamCharaMainPositionX'));
     camY += (getParam('ParamCaraCameraPositionY') + getParam('ParamCharaMainPositionY'));
     camS += (getParam('ParamCaraCameraScale') + getParam('ParamCharaMainScale')) * 0.02;
-
-    // 2. Active interaction / sequence offset from skins.json (e.g. Takao kneading offsetY = -250)
-    const seqOffset = StateManager.getSequenceOffset();
-    camX += seqOffset.x;
-    camY += seqOffset.y;
 
     return {
         x: camX,
@@ -1886,17 +1847,17 @@ function unloadCurrent() {
     app.view.style.cursor = 'default';
     for (const badge of badgeLayer.removeChildren()) badge.destroy({ children: true });
     hotspots = [];
-    engineZones = null;
-    engineState = null;
-    engineTriggers = null;
-    if (engineParams) engineParams.resetParams();
-    engineParams = null;
+    game = null;
+    acting = null;
+    pressed = null;
+    playingClock = null;
+    preloader?.stop();
+    preloader = null;
+    motionHandover = null;
     engineLastAction = null;
-    paramDragZone = null;
     // cross-model state: a motion cut by the switch must not trigger a
     // phantom camera restore or leak tick bookkeeping into the next model
     motionWasPlaying = false;
-    motionWasPlayingGroup = null;
     motionTouchedCamera.clear();
     cameraRestore = null;
     activeMotionSince = null;
@@ -1955,13 +1916,14 @@ async function loadModel(prefab) {
     history.replaceState(null, '', `?model=${prefab}`);
     model = loaded;
     applyMotionLoopPolicy(model, animatorFades);
+    setupMotionHandover(model);
     currentSkins = skins;
     StateManager.init(skins);
     try {
         setupInteractionEngine(skins);
     } catch (err) {
         console.error('[mizu] interaction engine setup failed:', err);
-        engineZones = null; engineState = null; engineTriggers = null; engineParams = null;
+        game = null;
         window.__mizu.engine = null;
     }
     setupPlacement(skins, placementIndex);
@@ -1977,6 +1939,7 @@ async function loadModel(prefab) {
     } catch (err) {
         console.error('[mizu] hotspot setup failed:', err);
     }
+    setupPreload(model);
     // tips are per prefab: the new model starts with its own saved state
     setTips(hotspots.length > 0 && loadSettings().tips, false);
 
@@ -2061,42 +2024,20 @@ function tick() {
     // camera heal themselves — this lerp is the safety net for the rest, and
     // it replaces the old per-skin "safety check" parameter list.
     trackMotionCameraTouch();
-    if (motionWasPlaying && !isPlayingMotion) {
-        const endedGroup = motionWasPlayingGroup;
-        if (motionTouchedCamera.size) {
-            const cm = model.internalModel.coreModel;
-            const ids = cm._model?.parameters?.ids;
-            if (ids) {
-                const start = new Map();
-                for (const name of motionTouchedCamera) {
-                    const i = ids.indexOf(name);
-                    if (i >= 0) start.set(i, cm.getParameterValueByIndex(i));
-                }
-                if (start.size) cameraRestore = { start, t0: t0 };
+    if (!isPlayingMotion && motionTouchedCamera.size) {
+        const cm = model.internalModel.coreModel;
+        const ids = cm._model?.parameters?.ids;
+        if (ids) {
+            const start = new Map();
+            for (const name of motionTouchedCamera) {
+                const i = ids.indexOf(name);
+                if (i >= 0) start.set(i, cm.getParameterValueByIndex(i));
             }
-            motionTouchedCamera.clear();
+            if (start.size) cameraRestore = { start, t0: t0 };
         }
-        // Engine hooks on motion end: revert bookkeeping (pendingRevert) and
-        // type-5 removeComList visibility restoration.
-        if (engineState) {
-            engineState.onMotionEnded(endedGroup);
-            const pr = engineState.pendingRevert();
-            if (pr && model) model.internalModel.motionManager.groups.idle = pr.group;
-        }
-        applyRemoveComList(endedGroup, false);
+        motionTouchedCamera.clear();
     }
-    // type-10 animationPlay feed: normalized progress of the playing motion
-    if (isPlayingMotion && engineTriggers && activeMotionSince) {
-        const durMs = mm.__mizuDurations?.[activeMotionSince.group];
-        if (durMs) {
-            engineTriggers.setMotionProgress({
-                group: activeMotionSince.group,
-                index: mm.state.currentIndex,
-                normalized: Math.min(1, (t0 - activeMotionSince.t) / durMs),
-            });
-        }
-    }
-    motionWasPlayingGroup = isPlayingMotion ? mm.state.currentGroup : null;
+    motionHandover?.tick(t0);
     motionWasPlaying = isPlayingMotion;
     if (cameraRestore) {
         const cm = model.internalModel.coreModel;
@@ -2112,13 +2053,8 @@ function tick() {
     // 3.5. Prop Manager: smooth facial expression overrides
     PropManager.updateTick(app.ticker.deltaMS);
 
-    // 3.6. Interaction engine frame work: pending click fires, long-press
-    // stepping, param easing and relations
-    engineTriggers?.tick(t0);
-    if (engineParams) {
-        engineParams.tick(app.ticker.deltaMS);
-        engineParams.applyRelations(t0);
-    }
+    // 3.6. Interaction engine frame: triggers, holds, parameter easing
+    stepGame(t0, app.ticker.deltaMS);
 
     // 3. Dynamic camera tracking with smooth 60fps interpolation
     const tCamStart = performance.now();
@@ -2143,6 +2079,13 @@ function tick() {
         const tHotspotsStart = performance.now();
         updateHotspots();
         tHotspots = performance.now() - tHotspotsStart;
+    }
+
+    updateHover();
+    if (preloadStale && preloader) {
+        preloadStale = false;
+        preloader.reorder(motionLoadOrder());
+        preloader.start();
     }
 
     // 5. Rolling average telemetry (exponential smoothing)
@@ -2194,18 +2137,23 @@ function installControlApi() {
             touchActivity();
             return 'resumed';
         },
-        tap(x, y) {
-            touchActivity();
-            const canvas = app?.view || document.querySelector('canvas');
-            if (!canvas) return 'false';
+        // One step of a press the host saw elsewhere (a mirrored monitor):
+        // type is down, move, up or cancel, x and y are view pixels.
+        pointer(type, x, y) {
+            const canvas = app.view;
             const rect = canvas.getBoundingClientRect();
-            const clientX = rect.left + (x !== undefined ? x : rect.width / 2);
-            const clientY = rect.top + (y !== undefined ? y : rect.height / 2);
-            const opts = { clientX, clientY, bubbles: true, cancelable: true, pointerId: 1, pointerType: 'mouse', isPrimary: true };
-            canvas.dispatchEvent(new PointerEvent('pointerdown', opts));
-            setTimeout(() => {
-                window.dispatchEvent(new PointerEvent('pointerup', opts));
-            }, 50);
+            // releases are listened for on the window, as they can land anywhere
+            const target = type === 'down' || type === 'move' ? canvas : window;
+            target.dispatchEvent(new PointerEvent(`pointer${type}`, {
+                clientX: rect.left + x, clientY: rect.top + y, bubbles: true, cancelable: true,
+                pointerId: 1, pointerType: 'mouse', isPrimary: true,
+                buttons: type === 'up' || type === 'cancel' ? 0 : 1,
+            }));
+            return 'true';
+        },
+        tap(x = app.view.clientWidth / 2, y = app.view.clientHeight / 2) {
+            window.mizu.pointer('down', x, y);
+            setTimeout(() => window.mizu.pointer('up', x, y), 50);
             return 'true';
         },
         fps(target) {
@@ -2236,8 +2184,7 @@ function installControlApi() {
                 ok: true,
                 current: StateManager.currentState,
                 idleGroup: StateManager.currentIdleGroup,
-                sequence: StateManager.activeSequence,
-                nextAction: StateManager.activeSequence?.nextAction ?? null,
+                engine: game?.state() ?? null,
             });
         },
         model(prefab) {
@@ -2261,17 +2208,15 @@ function installControlApi() {
                 prefab: MODEL, view, tips: tipsOn, muted: dialogue?.state.mute ?? null,
                 chatter: dialogue?.state.chatter ?? null, groups: motionGroups().length,
                 lastTap, hotspots: hotspots.length, placementLocked,
-                engineZones: engineZones ? engineZones.zones.length : 0,
-                engine: engineState ? engineState.describe() : null,
+                engineZones: game ? game.zones.length : 0,
+                engine: game?.state() ?? null,
                 gaze: gazeFollowEnabled, lang: currentLang,
                 fps: Math.round(app.ticker.FPS), maxFPS: app.ticker.maxFPS, perf,
                 state: {
                     current: StateManager.currentState,
                     idleGroup: StateManager.currentIdleGroup,
-                    sequence: StateManager.activeSequence,
-                    nextAction: StateManager.activeSequence?.nextAction ?? null,
                 },
-                zones: hotspots.map(h => ({ a: h.action, x: Math.round(h.badge.position.x), y: Math.round(h.badge.position.y) })),
+                zones: hotspots.map(h => ({ a: h.action, x: Math.round(h.badge?.position.x ?? 0), y: Math.round(h.badge?.position.y ?? 0) })),
             });
         },
     };
@@ -2295,7 +2240,7 @@ async function main() {
         get view() { return { ...view }; },
         toggleTips: () => tipsToggle.click(),
         resetView: () => resetView(),
-        get paramSnapshot() { return engineParams ? engineParams.snapshot() : null; },
+        get paramSnapshot() { return game ? Object.fromEntries(game.values().map(v => [v.name, v.value])) : null; },
     };
     [catalog, placementIndex] = await Promise.all([loadCatalog(), loadPlacementIndex()]);
     if (window.MizuDialogue) {

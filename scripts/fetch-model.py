@@ -8,9 +8,8 @@ directory, verifies every file, then swaps the directory into place atomically.
 A `.mizu-manifest.json` (relative path → sha256 + bytes) is written into the
 installed prefab so `--verify` and the cache tool can check integrity later.
 
-Sources: nagami.moe public CDNs (same extraction lineage as
-MilkyLan/AzurLane-Live2d, plus animator.json and the per-skin interaction
-config when the site has one). Assets are Manjuu/Yongshi / Yostar / Bilibili
+Sources: nagami.moe public CDNs, with animator.json and the per-skin interaction
+config when the site has one. Assets are Manjuu/Yongshi / Yostar / Bilibili
 IP — personal, local use only.
 
 Files already present in the destination are reused (hash recorded, no

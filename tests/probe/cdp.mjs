@@ -18,18 +18,37 @@ function findBrowser() {
     throw new Error('no chromium-family browser found (tried: ' + BROWSER_CANDIDATES.join(', ') + ')');
 }
 
-export async function launch({ url, width = 1280, height = 800 } = {}) {
+// Probes render on the CPU. MIZU_PROBE_GL=intel uses the integrated GPU, which is faster and needed for timings, but
+// it once hung there and the reset took the desktop's own windows down with it. Never the discrete card: games use it.
+const MESA_EGL = '/usr/share/glvnd/egl_vendor.d/50_mesa.json';
+const GL_MODE = process.env.MIZU_PROBE_GL || 'swiftshader';
+
+function glSetup() {
+    if (GL_MODE === 'swiftshader') {
+        return { args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'], env: {} };
+    }
+    return {
+        args: ['--use-gl=angle', '--use-angle=gl-egl', '--render-node-override=/dev/dri/renderD128', '--ignore-gpu-blocklist'],
+        env: { __EGL_VENDOR_LIBRARY_FILENAMES: MESA_EGL, __GLX_VENDOR_LIBRARY_NAME: 'mesa', DRI_PRIME: '0' },
+    };
+}
+
+// `before`: script source injected ahead of the page's own scripts.
+export async function launch({ url, width = 1280, height = 800, before = null } = {}) {
     const bin = findBrowser();
     const profile = mkdtempSync(join(tmpdir(), 'mizu-cdp-'));
+    const gl = glSetup();
     const proc = spawn(bin, [
         '--headless=new',
+        '--mute-audio', '--disable-audio-output', // the characters talk when clicked
+        ...gl.args,
         '--remote-debugging-port=0',
         '--no-first-run', '--no-default-browser-check',
         '--disable-crash-reporter', '--disable-brave-update',
         `--user-data-dir=${profile}`,
         `--window-size=${width},${height}`,
         'about:blank',
-    ], { stdio: ['ignore', 'ignore', 'pipe'] });
+    ], { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, ...gl.env } });
 
     const wsUrl = await new Promise((resolve, reject) => {
         let buf = '';
@@ -80,11 +99,13 @@ export async function launch({ url, width = 1280, height = 800 } = {}) {
     pageSession = await attachTo(targetId);
     await send('Page.enable', {}, pageSession);
     await send('Runtime.enable', {}, pageSession);
+    if (before) await send('Page.addScriptToEvaluateOnNewDocument', { source: before }, pageSession);
     await send('Page.navigate', { url }, pageSession);
     await new Promise(r => setTimeout(r, 300));
 
     const page = {
         targetId,
+        send: (method, params) => send(method, params, pageSession),
         async evaluate(expression) {
             const r = await send('Runtime.evaluate', {
                 expression, returnByValue: true, awaitPromise: true, userGesture: true,

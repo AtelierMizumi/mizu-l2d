@@ -1,86 +1,83 @@
-// P0-2 acceptance probe (PARITY-PLAN Task 4): clicks during a playing motion
-// must be ignored (game-accurate), the running voice must not be stopped, and
-// after the motion ends the next click fires normally. AC-2.1/2.2/2.4.
-// Cooldown-from-data (AC-2.3) is pinned by engine unit tests (fake clocks) —
-// live, the busy window always outlasts sub-second limitTime values.
-// Run: node tests/probe/p0_busy.mjs [prefab=gaoxiong_7]
+// Click policy in the browser, as the game behaves (docs/GAME-LOGIC.md):
+// a hinted zone does something; while its action plays no hint promises what
+// will be refused; when it ends the model takes clicks again.
+// Run: node tests/probe/p0_busy.mjs [prefab=gaoxiong_7] [clicks=8]
 import { withPage } from './_env.mjs';
 
 const prefab = process.argv[2] || 'gaoxiong_7';
+const ROUNDS = Number(process.argv[3] || 8);
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
-const report = await withPage(prefab, async (page) => {
-    // let the arrival (login) line finish: replacing it on first tap is
-    // game-accurate, so the AC-2.2 assertion only covers interaction voices
-    await page.waitFor('!__mizu.dialogue.playing', 25000).catch(() => {});
-    // record every interaction action start + audio lifecycle
-    await page.evaluate(`(() => {
-        window.__busy = { fired: [], audioStarted: 0, audioPauses: 0 };
-        const orig = StateManager.playAction.bind(StateManager);
-        StateManager.playAction = function (a) {
-            window.__busy.fired.push(a);
-            return orig(a);
-        };
-        const p = HTMLAudioElement.prototype;
-        const origPlay = p.play, origPause = p.pause;
-        p.play = function () { window.__busy.audioStarted++; return origPlay.call(this); };
-        // only a pause of an actively-playing clip cuts a voice; replacing a
-        // finished login/chatter clip is game-accurate (stopAudio housekeeping)
-        p.pause = function () { if (!this.ended && !this.paused) window.__busy.audioPauses++; return origPause.call(this); };
-    })()`);
-    // zone centers from live bounds (force one bounds pass, P0-1 makes the
-    // hit-test itself independent of tips)
-    await page.evaluate('window.mizu.tips(true)');
-    await page.waitFor('__mizu.hotspots.some(h => h.bounds)', 10000);
-    const zones = await page.evaluate(`__mizu.hotspots
-        .filter(h => h.bounds && h.index >= 0 && h.action && (!h.zone || [2, 6].includes(h.zone.trigger.type)))
-        .filter(h => !h.zone || __mizu.engine.canFire(h.zone)) // game-gated zones stay silent at rest
-        .map(h => { const c = new PIXI.Point(h.bounds.x + h.bounds.w / 2, h.bounds.y + h.bounds.h / 2);
-            __mizu.model.internalModel.localTransform.apply(c, c);
-            __mizu.model.toGlobal(c, c);
-            return { action: h.action, part: h.part, x: Math.round(c.x), y: Math.round(c.y),
-                     onscreen: c.x >= 0 && c.y >= 0 && c.x < innerWidth && c.y < innerHeight }; })`)
-        .then(list => list.filter(z => z.onscreen));
-    const head = zones.find(z => z.action === 'touch_head') || zones[0];
-    const other = zones.find(z => z.action === 'touch_body') || zones.find(z => z.action !== head.action);
-    if (!head || !other) throw new Error('need two distinct click-type zones on screen');
-
-    await page.click(head.x, head.y);
-    await new Promise(r => setTimeout(r, 200)); // inside the busy window
-    const during = await page.evaluate('JSON.stringify(window.__busy)');
-    // wait until BOTH the motion ended and the interaction voice window
-    // (dialogue.busyUntil, AC-2.5 cap) has expired — the gate is busy while
-    // either holds. StateManager is a top-level const in a classic script, so
-    // it is NOT reachable as a window property; use mm.groups.idle.
-    await page.waitFor(`(() => { const mm = __mizu.model.internalModel.motionManager;
-        const idle = mm.state.currentGroup === undefined || mm.state.currentGroup === mm.groups.idle;
-        return idle && performance.now() >= (__mizu.dialogue ? (__mizu.dialogue.busyUntil ?? 0) : 0); })()`, 40000);
-    await new Promise(r => setTimeout(r, 600)); // settling time
-    // the interaction may have moved the pose: re-measure the second zone
-    // before the post-busy click
-    const otherNow = await page.evaluate(`(() => {
-        const h = __mizu.hotspots.find(h => h.action === '${other.action}' && (h.index >= 0 || h.meshIndices));
-        if (!h) return null;
-        const b = computeHotspotBounds(h);
-        if (b) h.bounds = b;
-        if (!h.bounds) return null;
-        const c = new PIXI.Point(h.bounds.x + h.bounds.w / 2, h.bounds.y + h.bounds.h / 2);
+// on-screen point of every hinted zone, as the hit test sees it
+const ZONES = `__mizu.hotspots
+    .filter(h => h.zone && h.index >= 0 && isMeshShown(h.index) && !getIdleBlacklistedParts().has(h.part))
+    .map(h => { const kind = __mizu.engine.hint(h.zone); const b = computeHotspotBounds(h); if (!kind || !b) return null;
+        const c = new PIXI.Point(b.x + b.w / 2, b.y + b.h / 2);
         __mizu.model.internalModel.localTransform.apply(c, c);
         __mizu.model.toGlobal(c, c);
-        return { x: Math.round(c.x), y: Math.round(c.y) };
-    })()`);
-    if (otherNow) { other.x = otherNow.x; other.y = otherNow.y; }
-    await page.click(other.x, other.y);
-    await page.waitFor('window.__busy && window.__busy.fired.length > 1', 5000).catch(() => {});
-    const after = await page.evaluate('JSON.stringify(window.__busy)');
-    return { during: JSON.parse(during), after: JSON.parse(after), head: head.action, other: other.action };
-});
+        return { part: h.part, kind, x: Math.round(c.x), y: Math.round(c.y),
+                 ok: findHotspotAtPoint(c) === h && document.elementFromPoint(c.x, c.y) === __mizu.app.view }; })
+    .filter(z => z && z.ok)`;
+const STATE = '__mizu.engine.state()';
+const MARK = `JSON.stringify([${STATE}, __mizu.engine.values(), __mizu.engine.lastAction, __log.started.length])`;
 
-const { during, after } = report;
 let pass = true;
 const check = (ok, label) => { if (!ok) pass = false; console.log(`${ok ? 'PASS' : 'FAIL'} ${label}`); };
-check(during.fired.length === 1, `exactly one action started during the busy window (got ${during.fired.length})`);
-if (during.audioStarted > 0) check(during.audioPauses === 0, `running voice never paused during the window (got ${during.audioPauses} pauses)`);
-else console.log('SKIP voice pause check (no audio started in headless run)');
-check(after.fired.includes(report.other), `post-busy click on ${report.other} fired`);
-console.log(pass ? `\nPASS busy-gate semantics on ${prefab}` : `\nFAIL busy-gate semantics on ${prefab}`);
+
+await withPage(prefab, async (page) => {
+    await page.waitFor('!__mizu.dialogue.playing', 25000).catch(() => {});
+    await page.evaluate(`(() => {
+        window.__log = { started: [] };
+        __mizu.model.internalModel.motionManager.on('motionStart', g => __log.started.push(g));
+    })()`);
+    await sleep(1500);
+    const mouse = (type, x, y) => page.send('Input.dispatchMouseEvent',
+        { type, x, y, button: 'left', clickCount: type === 'mouseMoved' ? 0 : 1, pointerType: 'mouse' });
+    const click = async (z) => {
+        await mouse('mouseMoved', z.x, z.y);
+        await mouse('mousePressed', z.x, z.y);
+        await sleep(80);
+        await mouse('mouseReleased', z.x, z.y);
+    };
+    const playingEnds = () => page.waitFor(`!${STATE}.playing`, 40000, 100).then(() => true, () => false);
+
+    let fired = 0;
+    for (let i = 0; i < ROUNDS; i++) {
+        const zones = (await page.evaluate(ZONES)).filter(z => z.kind === 'click');
+        if (!zones.length) break;
+        const z = zones[(i * 7) % zones.length];
+        const before = await page.evaluate(MARK);
+        await click(z);
+        await sleep(200);
+        check(await page.evaluate(MARK) !== before, `${z.part}: a hinted click does something`);
+        const state = await page.evaluate(STATE);
+        if (!state.playing) continue;
+        fired++;
+        // a second click while it plays: refused unless still hinted
+        const offered = (await page.evaluate(ZONES)).filter(o => o.part !== z.part && o.kind === 'click');
+        if (!offered.length) {
+            const started = await page.evaluate('__log.started.length');
+            await click(z);
+            await sleep(100);
+            // a 0.8 s motion can be over by now: then this click was a new one
+            if (await page.evaluate(`${STATE}.playing`)) {
+                check(await page.evaluate(`${STATE}.action`) === state.action && await page.evaluate('__log.started.length') === started,
+                    `nothing is offered or cuts in while ${state.action} plays`);
+            }
+        } else {
+            const mark = await page.evaluate(MARK);
+            await click(offered[0]);
+            await sleep(300);
+            check(await page.evaluate(MARK) !== mark, `${offered[0].part} is offered during ${state.action} and does something`);
+        }
+        const running = await page.evaluate(`${STATE}.action`);
+        const t0 = Date.now();
+        check(await playingEnds(), `${running} ends and unlocks (${((Date.now() - t0) / 1000).toFixed(1)} s)`);
+        await sleep(600);
+    }
+    check(fired > 0, `${fired} actions played`);
+    const errors = page.consoleLogs().filter(l => /^\[(exception|error)\]/.test(l) && !/404|Failed to load resource/.test(l));
+    check(errors.length === 0, `no page errors${errors.length ? ': ' + errors.slice(0, 3).join(' | ') : ''}`);
+});
+console.log(pass ? `\nPASS click policy on ${prefab}` : `\nFAIL click policy on ${prefab}`);
 process.exit(pass ? 0 : 1);

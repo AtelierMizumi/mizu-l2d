@@ -127,3 +127,15 @@ test('say() rotates touch pool instead of repeating same line', () => {
     assert.equal(d.say('touch', { force: true }), true);
     assert.notEqual(first, second);
 });
+
+test('interrupt ends the running line and lets the next one follow at once', () => {
+    const d = makeInstance({ headtouch: { line: 'a' }, login: { line: 'b' } });
+    d.interrupt(); // the module is shared: a line of an earlier test may be recent
+    assert.equal(d.say('headtouch'), true);
+    assert.ok(d.busyUntil > performance.now());
+    assert.equal(d.say('login'), false); // inside the gap between lines
+    d.interrupt();
+    assert.equal(d.busyUntil, 0);
+    assert.equal(d.playing, false);
+    assert.equal(d.say('login'), true);
+});

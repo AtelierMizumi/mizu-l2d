@@ -21,7 +21,7 @@ const targets = await withPage(prefab, async (page) => {
             if (!h.bounds || h.index < 0 || !h.action || !isClickType) continue;
             // zones the game itself refuses in the current state (drags
             // ignore/reactCondition) must not be expected to fire
-            if (h.zone && !__mizu.engine.canFire(h.zone)) continue;
+            if (h.zone && __mizu.engine.hint(h.zone) !== 'click') continue;
             const b = h.bounds;
             const c = new PIXI.Point((b.x + b.x + b.w) / 2, (b.y + b.y + b.h) / 2);
             m.internalModel.localTransform.apply(c, c);
@@ -85,7 +85,7 @@ const results = await withPage(prefab, async (page) => {
         const clickY = pt?.y ?? z.y;
         const expectedAction = await page.evaluate(`findHotspotAtPoint({ x: ${clickX}, y: ${clickY} })?.action`);
         await page.click(clickX, clickY);
-        await new Promise(r => setTimeout(r, 300)); // 0.1 s fire delay + status refresh
+        await new Promise(r => setTimeout(r, 300)); // status refresh
         const st = await page.evaluate('window.mizu.status()');
         const parsed = JSON.parse(st);
         out.push({ action: z.action, expectedAction, clicked: { x: clickX, y: clickY }, lastTap: parsed.lastTap, tips: parsed.tips });

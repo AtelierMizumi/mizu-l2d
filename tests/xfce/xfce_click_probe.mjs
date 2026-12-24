@@ -62,6 +62,7 @@ async function launchHeaded({ url, width = 1280, height = 800 } = {}) {
     const proc = spawn(bin, [
         '--remote-debugging-port=0',
         '--no-first-run', '--no-default-browser-check',
+        '--mute-audio', '--disable-audio-output',
         '--disable-crash-reporter', '--disable-brave-update',
         // Xvnc (:20) has no 3D hardware: headed Chromium needs software
         // WebGL or Pixi fails with "WebGL unsupported in this browser".
@@ -205,7 +206,7 @@ async function main() {
                 if (!h.bounds || h.index < 0 || !h.action || !isClickType) continue;
                 // zones the game itself refuses in the current state (drags
                 // ignore/reactCondition) must not be expected to fire
-                if (h.zone && !__mizu.engine.canFire(h.zone)) continue;
+                if (h.zone && __mizu.engine.hint(h.zone) !== 'click') continue;
                 const b = h.bounds;
                 const c = new PIXI.Point((b.x + b.x + b.w) / 2, (b.y + b.y + b.h) / 2);
                 m.internalModel.localTransform.apply(c, c);

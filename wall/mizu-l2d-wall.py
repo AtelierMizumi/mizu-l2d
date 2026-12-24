@@ -9,7 +9,8 @@ socket in $XDG_RUNTIME_DIR runs the commands in SPEC §5.3 against every view.
 Mirror layout: with [wall] mirror = true only the first output runs a real
 WebKit view; every other output shows a GtkPicture that repaints it, so one
 WebKitWebProcess serves every screen (WebKitGTK has no shared process model).
-Only the first screen is interactive in this mode.
+Presses and drags on a copy are forwarded to the real view (mirror.py); hovering
+one does nothing.
 
 usage: wall/mizu-l2d-wall.py [--url URL] [--no-serve]
   --url       page to load (default http://127.0.0.1:8787/?wall=1)
@@ -26,14 +27,12 @@ import argparse
 import atexit
 import json
 import os
-import re
 import signal
 import socket
 import subprocess
 import sys
 import threading
 import time
-import tomllib
 import urllib.parse
 from pathlib import Path
 
@@ -61,6 +60,9 @@ gi.require_version("Gtk4LayerShell", "1.0")
 gi.require_version("WebKit", "6.0")
 from gi.repository import Gdk, Gio, GLib, Gtk, Gtk4LayerShell as LayerShell, WebKit  # noqa: E402
 
+from mirror import MirrorPointer, cover_source_point  # noqa: E402
+from wall_config import MODEL_RE, load_config  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent.parent
 SERVE = ROOT / "scripts" / "serve.py"
 PROTOCOL_VERSION = 1
@@ -69,66 +71,11 @@ JS_TIMEOUT_S = 5.0
 LIVE_PUSH_S = 5
 QS_LIVE = ["qs", "ipc", "-c", "mizu", "call", "mizu", "liveWallpaper"]
 CONFIG_PATH = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "mizu-l2d" / "config.toml"
-KNOWN_CONFIG_KEYS = {"schema", "wall"}
 
 
 def socket_path():
     runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
     return Path(runtime) / "mizu-l2d-wall.sock"
-
-
-MODEL_RE = re.compile(r"^[a-z0-9_]+$")
-
-
-def load_config(cli_outputs):
-    """Load configuration from config.toml and CLI arguments.
-    Returns (outputs, model, mirror). Unknown config keys are reported, not dropped (SPEC §4.4)."""
-    outputs = cli_outputs
-    model = None
-    mirror = False
-    if not CONFIG_PATH.exists():
-        return outputs, model, mirror
-    try:
-        with open(CONFIG_PATH, "rb") as f:
-            config = tomllib.load(f)
-    except Exception as err:
-        print(f"[wall] error reading config {CONFIG_PATH}: {err}", file=sys.stderr)
-        return outputs, model, mirror
-
-    for key in sorted(set(config) - KNOWN_CONFIG_KEYS):
-        print(f"[wall] unknown config key ignored: {key}", file=sys.stderr)
-
-    wall = config.get("wall", {})
-    if outputs is None:
-        outputs = wall.get("outputs")
-
-    raw_model = wall.get("model")
-    if raw_model is not None:
-        if isinstance(raw_model, str) and MODEL_RE.match(raw_model):
-            model = raw_model
-        else:
-            print(f"[wall] invalid model name in config: {raw_model!r}", file=sys.stderr)
-
-    raw_mirror = wall.get("mirror")
-    if raw_mirror is not None:
-        if isinstance(raw_mirror, bool):
-            mirror = raw_mirror
-        else:
-            print(f"[wall] invalid mirror value in config: {raw_mirror!r}", file=sys.stderr)
-
-    pause_mode = "fullscreen"
-    raw_pause_mode = wall.get("pause_mode")
-    if raw_pause_mode in ("fullscreen", "never", "off", "covered", "always"):
-        pause_mode = raw_pause_mode
-
-    fps = 60
-    raw_fps = wall.get("fps")
-    if raw_fps in (30, 60):
-        fps = raw_fps
-    elif isinstance(raw_fps, str) and raw_fps.isdigit() and int(raw_fps) in (30, 60):
-        fps = int(raw_fps)
-
-    return outputs, model, mirror, pause_mode, fps
 
 
 def touch_last_used(prefab):
@@ -408,25 +355,36 @@ class WallApp(Gtk.Application):
             view.set_paintable(paintable)
             view.set_content_fit(Gtk.ContentFit.COVER)
 
-            # Mirror click forwarding: forward clicks on secondary screen to primary WebKit view
-            click_gesture = Gtk.GestureClick.new()
-            def on_mirror_click(gesture, n_press, x, y):
-                w_m = view.get_width() or 1920
-                h_m = view.get_height() or 1080
-                w_s = source.get_width() or 1920
-                h_s = source.get_height() or 1080
-                sx = (x / w_m) * w_s
-                sy = (y / h_m) * h_s
-                js = f"window.mizu && window.mizu.tap ? window.mizu.tap({sx}, {sy}) : 0;"
-                source.evaluate_javascript(js, -1, None, None, None, None, None)
-            click_gesture.connect("released", on_mirror_click)
-            view.add_controller(click_gesture)
+            view.add_controller(self.make_forwarder(view, source))
 
             window.set_child(view)
         window.present()
         return window, view
-        window.present()
-        return window, view
+
+    @staticmethod
+    def make_forwarder(view, source):
+        """A gesture that hands presses and drags on the mirror to the real view."""
+        def to_source(x, y):
+            return cover_source_point(x, y, (view.get_width(), view.get_height()),
+                                      (source.get_width(), source.get_height()))
+
+        def send(kind, x, y):
+            js = f"window.mizu && window.mizu.pointer({json.dumps(kind)}, {x:.2f}, {y:.2f});"
+            source.evaluate_javascript(js, -1, None, None, None, None, None)
+
+        pointer = MirrorPointer(send, to_source)
+        start = [0.0, 0.0]  # GTK reports later positions as offsets from here
+
+        def on_begin(_gesture, x, y):
+            start[:] = x, y
+            pointer.press(x, y)
+
+        gesture = Gtk.GestureDrag.new()  # primary button
+        gesture.connect("drag-begin", on_begin)
+        gesture.connect("drag-update", lambda _g, dx, dy: pointer.move(start[0] + dx, start[1] + dy))
+        gesture.connect("cancel", lambda _g, _sequence: pointer.cancel())
+        gesture.connect("drag-end", lambda _g, dx, dy: pointer.release(start[0] + dx, start[1] + dy))
+        return gesture
 
     def views_list(self):
         """The real WebKit views; the GtkPicture mirrors receive no JS."""
@@ -624,7 +582,7 @@ def main():
     parser.add_argument("--pause-mode", choices=["fullscreen", "never", "covered"], default=None, help="when to freeze wallpaper rendering")
     args = parser.parse_args()
     cli = [o.strip() for o in args.outputs.split(",") if o.strip()] if args.outputs else None
-    outputs, model, mirror, pause_mode, fps = load_config(cli)
+    outputs, model, mirror, pause_mode, fps = load_config(cli, CONFIG_PATH)
     if args.pause_mode:
         pause_mode = args.pause_mode
     url = args.url

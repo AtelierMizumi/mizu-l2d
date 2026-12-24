@@ -6,7 +6,7 @@ Reference behavior: https://azurlane.nagami.moe/live2d-viewer — compare side-b
 
 ## Decisions locked by the owner (2026-10-31)
 
-1. While an animation + its voice are running, further interaction clicks are **ignored** (game-accurate / nagami behavior). Only trigger-type-6 drags pass through a pose lock.
+1. Behave like the game (owner, 2026-12-23, second decision that day): while an action plays, other actions are refused unless the zone has `focus`. The rules are in [GAME-LOGIC.md](GAME-LOGIC.md). This replaces the same day's "a click switches at once", which was wrong.
 2. Interaction engine rewrite targets **full 1:1 coverage of all 16 trigger types** found in `drags[]` data (including the one-skin tic-tac-toe minigame).
 3. **No Censored/_hx mode** (out of scope).
 4. **Spine viewer is in scope** as its own phase (the real "missing skins" gap — see BUG-6).
@@ -15,7 +15,7 @@ Reference behavior: https://azurlane.nagami.moe/live2d-viewer — compare side-b
 
 - Engine-general only: every interaction fix lives in the shared engine layer so ALL skins benefit. **No per-skin hardcoding** (existing Gaoxiong/Takao hacks are removed or generalized).
 - Surgical diffs; match existing code style; comments only for non-obvious constraints.
-- A running animation + voice is never cut short.
+- Nothing cuts a running action except a zone the game's data marks `focus`. Idle chatter waits for animation and voice.
 - Hold-pose states hold: a skin that must stand still stays in its pose until the game's own revert condition (`revertIdle`, `reactCondition`, Reset Pose).
 - Method for every bug: reproduce in browser → verify root cause → fix → re-verify in browser, keeping screenshot/console evidence. Side-by-side compare with nagami whenever behavior is in doubt.
 
@@ -90,16 +90,16 @@ Hotspot bounds computed every tick whenever hotspots exist (or lazily on pointer
 - **AC-1.1** Browser probe on gaoxiong_7, antu_2, benningdun_2: with tips OFF, clicking the coordinates that hit a zone with tips ON fires the identical action, dialogue key matches the zone.
 - **AC-1.2** Tips ON/OFF expose the same zones and hit geometry.
 - **AC-1.3** Fresh load, tips off (default), accepts zone clicks immediately.
+- **AC-1.4** (2026-12-23) A click tests the zone's own triangles. The visible zone drawn on top wins; beside every zone, the nearest within 12 px. A mesh hidden in the current pose is not hit, and neither is an entry with nothing to answer (no action, parameter or relation). Of several entries on one mesh, the one that may fire now wins. Zones are read only after the pointer moved, at most once per frame.
 
-### P0-2 — Busy gate + data-driven cooldown (fixes BUG-2)
+### P0-2 — Clicks behave as in the game (fixes BUG-2)
 
-Central interaction gate: while a non-idle motion plays OR the interaction's voice plays, non-type-6 triggers are ignored silently; cooldown read from `drags[].limitTime` (fallback 1 s only when absent); 750 ms forced idle removed (motion completion returns to idle); parameter restores via motion-end hooks, lerped not snapped.
+Rewritten on 2026-12-23. The rules, their source lines and the deliberate differences are in [GAME-LOGIC.md](GAME-LOGIC.md); `web/engine/game.js` is the only place that decides.
 
-- **AC-2.1** Scripted clicks every 200 ms across different zones during a playing motion: first motion + voice complete uninterrupted (probe asserts audio never aborted); next click after completion fires.
-- **AC-2.2** Clicking during voice playback never calls `stopAudio` on the running clip.
-- **AC-2.3** Cooldown from data: `limitTime: 0.3` re-fires after ~300 ms; a 1 s entry blocked at 500 ms, allowed at 1100 ms.
-- **AC-2.4** No timer-driven state yank: no setTimeout forced idle on the interaction path (grep + behavioral probe).
-- **AC-2.5** Voice gating capped (dialogue bubble duration) so a stuck audio element cannot lock interactions permanently.
+- **AC-2.1** A hinted zone does something when used (`scripts/sweep-interactions.mjs`, `tests/probe/p0_busy.mjs`).
+- **AC-2.2** While an action plays, no hint promises a zone that would be refused.
+- **AC-2.3** The action ends and the model takes clicks again; no pose is left without a usable zone.
+- **AC-2.4** Cooldown from data: `limitTime`, 1 s when absent, 0.2 s for every zone when any action starts.
 
 ### P0-3 — Dialogue mapping (fixes BUG-5)
 
@@ -118,7 +118,7 @@ Motion-end hook restores the camera parameters that motion touched (tracked delt
 
 New engine module(s) under `web/` (split: zones, triggers, param-drag writer, idle-pose state machine, relations, markers — independently testable), driven ONLY by skins.json drags[] + index.json flags + animator.json. Hardcoded zones replaced by the drags registry; Touch*-drawable fallback synthesis kept ONLY for skins without drags[].
 
-Coverage: type 2/6 click (move <30 & <0.5 s, 0.1 s fire delay; 6 passes pose lock); 3 long-press (actionList by time + last); 1/4/9/11 param-conditioned; 7/8 drag-with-time; 10 animationPlay chains (triggerName/triggerIndex/triggerRate ± parameterRange); 12 extend-rule gating; 13 param-move; 5 constFit + removeComList; 15/16 xiaqi (9 cells, player/AI, win-line, win/lose); param writer (smooth/revertSmooth/revert(-1)/revertActionIndex/range/rangeAbs/snap/snapMode/dragDirect/rate/offsetCircle); state machine (idle:, reactCondition.idleOn/idleOff, ignore/ignoreAction/ignoreReact/enable); relations 101–104; listener {change[], apply.bands}; effect motion layer; animator.json fades; paraRange focus clamp; dragRate × dragRateMultipliers gaze; markers (N/M counter, Guide vs Hitboxes, idleBlackList/animWhiteList, muted-while-playing); all actions route through the extended keyForAction.
+Coverage: type 2/6 click (see P0-2); 3 long-press (actionList by time + last); 1/4/9/11 param-conditioned; 7/8 drag-with-time; 10 animationPlay chains (triggerName/triggerIndex/triggerRate ± parameterRange); 12 extend-rule gating; 13 param-move; 5 constFit + removeComList; 15/16 xiaqi (9 cells, player/AI, win-line, win/lose); param writer (smooth/revertSmooth/revert(-1)/revertActionIndex/range/rangeAbs/snap/snapMode/dragDirect/rate/offsetCircle); state machine (idle:, reactCondition.idleOn/idleOff, ignore/ignoreAction/ignoreReact/enable); relations 101–104; listener {change[], apply.bands}; effect motion layer; animator.json fades; paraRange focus clamp; dragRate × dragRateMultipliers gaze; markers (N/M counter, Guide vs Hitboxes, idleBlackList/animWhiteList, muted-while-playing); all actions route through the extended keyForAction.
 
 - **AC-5.1** antu_2 (primary reference): floor-button panel click plays touch_idleN + switches idle to that floor; status matches nagami; Guide marker set matches per idle (1/65 on default, cross-checked live).
 - **AC-5.2** benningdun_2: phone icon zones (drags 20–23) fire sequences in game order; zone count == 70.
