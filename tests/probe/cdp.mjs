@@ -41,7 +41,7 @@ export async function launch({ url, width = 1280, height = 800, before = null } 
     const gl = glSetup();
     const proc = spawn(bin, [
         '--headless=new',
-        '--mute-audio', // the characters talk when clicked
+        '--mute-audio', '--disable-audio-output', // the characters talk when clicked
         ...gl.args,
         '--remote-debugging-port=0',
         '--no-first-run', '--no-default-browser-check',
