@@ -2,7 +2,7 @@
 // Drives a Chromium-family browser in headless mode over the DevTools
 // websocket (Node >= 22 stable WebSocket). Used by tests/probe/run-all.mjs.
 import { spawn, execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync, mkdirSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -18,11 +18,10 @@ function findBrowser() {
     throw new Error('no chromium-family browser found (tried: ' + BROWSER_CANDIDATES.join(', ') + ')');
 }
 
-// The discrete card belongs to whatever game is running, so probes render on
-// Mesa: MIZU_PROBE_GL=intel (default, the integrated GPU) or swiftshader (CPU).
+// Probes render on the CPU. MIZU_PROBE_GL=intel uses the integrated GPU, which is faster and needed for timings, but
+// it once hung there and the reset took the desktop's own windows down with it. Never the discrete card: games use it.
 const MESA_EGL = '/usr/share/glvnd/egl_vendor.d/50_mesa.json';
-const GL_MODE = process.env.MIZU_PROBE_GL
-    || (existsSync(MESA_EGL) && existsSync('/dev/dri/renderD128') ? 'intel' : 'swiftshader');
+const GL_MODE = process.env.MIZU_PROBE_GL || 'swiftshader';
 
 function glSetup() {
     if (GL_MODE === 'swiftshader') {
