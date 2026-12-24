@@ -100,3 +100,7 @@ test('badgeAnchor: a centre in a hole of the mesh moves onto the mesh', () => {
 test('badgeAnchor: a collapsed mesh has no hint', () => {
     assert.equal(anchor({ vertices: [50, 50, 50, 50, 50, 50], indices: [0, 1, 2] }), null);
 });
+
+test('badgeAnchor: a mesh that only just reaches into the view has no hint', () => {
+    assert.equal(anchor(square(VIEW.x1 - 10, 100, 400)), null);
+});

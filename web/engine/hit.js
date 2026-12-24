@@ -79,6 +79,38 @@
         return closest ? closest.zone : null;
     }
 
+    const MIN_SHOWN = 0.1;
+
+    // The part of a convex polygon inside the view (Sutherland-Hodgman).
+    function clip(points, view) {
+        const sides = [[0, view.x0, 1], [0, view.x1, -1], [1, view.y0, 1], [1, view.y1, -1]];
+        for (const [axis, edge, sign] of sides) {
+            const inside = p => (p[axis] - edge) * sign >= 0;
+            points = points.flatMap((p, i) => {
+                const q = points[(i + 1) % points.length];
+                if (inside(p) === inside(q)) return inside(p) ? [p] : [];
+                const t = (edge - p[axis]) / (q[axis] - p[axis]);
+                const at = [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t];
+                at[axis] = edge;
+                return inside(p) ? [p, at] : [at];
+            });
+        }
+        return points;
+    }
+
+    // Area and centre of mass of a convex polygon.
+    function middle(points) {
+        let area = 0, x = 0, y = 0;
+        for (let i = 1; i + 1 < points.length; i++) {
+            const [a, b, c] = [points[0], points[i], points[i + 1]];
+            const size = Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / 2;
+            area += size;
+            x += size * (a[0] + b[0] + c[0]) / 3;
+            y += size * (a[1] + b[1] + c[1]) / 3;
+        }
+        return { area, x: x / area, y: y / area };
+    }
+
     // Where the hint of a mesh goes, both in the same coordinates as `view`
     // ({x0, y0, x1, y1}): the centre of its box when that is on the mesh and in
     // view, else the biggest triangle in view. null when nothing of it can be
@@ -92,19 +124,20 @@
         const seen = (x, y) => x >= view.x0 && x <= view.x1 && y >= view.y0 && y <= view.y1;
         const x = (minX + maxX) / 2, y = (minY + maxY) / 2;
         if (seen(x, y) && pointInMesh(x, y, vertices, indices)) return { x, y };
-        let best = null, area = 0;
+        // The middle of the largest piece on screen. A mesh that only just reaches in gets no hint:
+        // it would sit on the edge of the view, away from anything the eye can place it on.
+        let best = null, largest = 0, whole = 0, shown = 0;
         for (let i = 0; i + 2 < indices.length; i += 3) {
-            const a = indices[i] * 2, b = indices[i + 1] * 2, c = indices[i + 2] * 2;
-            const size = Math.abs(cross(vertices[a], vertices[a + 1], vertices[b], vertices[b + 1],
-                vertices[c], vertices[c + 1]));
-            const cx = (vertices[a] + vertices[b] + vertices[c]) / 3;
-            const cy = (vertices[a + 1] + vertices[b + 1] + vertices[c + 1]) / 3;
-            if (size > area && seen(cx, cy)) {
-                area = size;
-                best = { x: cx, y: cy };
+            const corners = [0, 1, 2].map(k => [vertices[indices[i + k] * 2], vertices[indices[i + k] * 2 + 1]]);
+            whole += middle(corners).area;
+            const piece = middle(clip(corners, view));
+            shown += piece.area;
+            if (piece.area > largest) {
+                largest = piece.area;
+                best = { x: piece.x, y: piece.y };
             }
         }
-        return best;
+        return shown >= whole * MIN_SHOWN ? best : null;
     }
 
     root.MizuEngine = root.MizuEngine || {};
