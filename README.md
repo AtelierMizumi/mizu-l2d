@@ -1,99 +1,63 @@
-# 💧 mizu-l2d
+# mizu-l2d
 
-<div align="center">
+Live2D characters as your desktop wallpaper on Wayland. They follow the pointer, answer clicks, and pause behind fullscreen windows.
 
-**Ultra-low-overhead Live2D (Cubism) wallpaper daemon for Wayland and Niri compositors**  
-Seamless interactive character rendering on `wlr-layer-shell` background with multi-monitor WebKit mirroring, zero-overhead idle pausing, and game-accurate interaction parity.
+![A Live2D character as the wallpaper of a niri desktop](docs/screenshots/showcase-hero.png)
 
-[![CI](https://github.com/AtelierMizumi/mizu-l2d/actions/workflows/ci.yml/badge.svg)](https://github.com/AtelierMizumi/mizu-l2d/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/AtelierMizumi/mizu-l2d?color=4ef2d2)](https://github.com/AtelierMizumi/mizu-l2d/releases)
-[![Showcase](https://img.shields.io/badge/Showcase-GitHub%20Pages-4ef2d2?style=flat&logo=github)](https://ateliermizumi.github.io/mizu-l2d/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Specification](https://img.shields.io/badge/Specification-SPECIFICATION.md-4ef2d2)](SPECIFICATION.md)
+**[Showcase site](https://ateliermizumi.github.io/mizu-l2d/)** · [Specification](SPECIFICATION.md) · [Tiếng Việt](README.vi.md) · [![CI](https://github.com/AtelierMizumi/mizu-l2d/actions/workflows/ci.yml/badge.svg)](https://github.com/AtelierMizumi/mizu-l2d/actions/workflows/ci.yml)
 
-🌐 **Live Web Showcase & Simulator:** [https://ateliermizumi.github.io/mizu-l2d/](https://ateliermizumi.github.io/mizu-l2d/)  
-📖 **Developer Specification:** [SPECIFICATION.md](SPECIFICATION.md) · **Rice Integration:** [Mizumi Dotfiles](https://github.com/AtelierMizumi/dotfiles)
-
-</div>
-
----
-
-## 📸 Showcase & Demos
-
-<div align="center">
-
-### 🎬 Real-time 60 FPS Desktop & Live2D Demo (Richelieu)
-*Runs on the `wlr-layer-shell` background layer with pointer follow, physics, dialogue, and dynamic theming.*
+<details>
+<summary>Watch it move (video)</summary>
 
 https://github.com/user-attachments/assets/b070eecb-941b-4eb0-bc86-1fac5ce8fecc
 
-<br/>
+</details>
 
-![mizu-l2d Desktop Wallpaper](docs/screenshots/showcase-hero.png)
+## What it does
 
-</div>
+- **Follows the game's own interaction rules.** Taps, holds, drags and pose changes are ported from how Azur Lane handles them, so most hints lead to a real reaction. The rules are in [docs/GAME-LOGIC.md](docs/GAME-LOGIC.md), and the zones that still don't answer are listed in [STATUS.md](STATUS.md).
+- **Renders once for two monitors.** The second screen mirrors the first instead of starting another web process. On the author's machine that took memory from about 970 MB to 342 MB.
+- **Rests when covered.** It listens to niri's event stream and pauses behind fullscreen windows. The pause and cover modes can be changed.
+- **Colours the desktop.** Together with the [Mizu dotfiles](https://github.com/AtelierMizumi/dotfiles), the character's textures set the shell's palette.
+- **Survives monitor changes.** Plugging or unplugging a display picks a new main screen by itself.
 
----
+## Install
 
-## ⚡ Key Highlights
+You need a wlr-layer-shell compositor; it is developed and used on niri. On Arch Linux:
 
-- 🪞 **The Mirror Spike (< 400MB RSS):** Dual-monitor setups run 1 single WebKitWebProcess mirrored via GTK4 `WidgetPaintable`, cutting RAM usage from 970MB down to 342MB.
-- 💤 **Configurable Pause-on-Cover (0% GPU):** Monitors `niri msg --json event-stream` to automatically freeze rendering when an application is fullscreen, with full support for acrylic blur & tiling gaps.
-- 🎯 **100% Data-Driven Parity:** Complete zero-hardcode interaction engine covering all 16 trigger types, gesture drags, parameter relations (101-104), and state machines.
-- 🎨 **Desktop Theme Synchronization:** Pairs with [Mizumi Dotfiles](https://github.com/AtelierMizumi/dotfiles) to extract Material-3 theme tokens and niri focus rings directly from character textures.
-- 🔌 **Dynamic Monitor Hotplug:** Seamlessly adapts to external HDMI connect/disconnect with automatic primary source promotion.
-
----
-
-## 🚀 Quickstart
-
-### 1. Installation (Arch Linux)
 ```sh
-# Install runtime dependencies
 sudo pacman -S --needed gtk4 gtk4-layer-shell webkitgtk-6.0 python-gobject
-
-# Clone and vendor web dependencies (MIT)
-git clone https://github.com/AtelierMizumi/mizu-l2d ~/Projects/Tools/mizu-l2d
-cd ~/Projects/Tools/mizu-l2d
+git clone https://github.com/AtelierMizumi/mizu-l2d
+cd mizu-l2d
 ./scripts/fetch-web-deps.sh
 ```
 
-*(Note: Live2D Cubism Core is proprietary. Symlink your local copy to `web/vendor/live2dcubismcore.min.js` per [Licensing](#licensing)).*
+Two things are not in this repository and you have to supply them:
 
-### 2. Run Standalone or as Systemd Service
+1. **Live2D Cubism Core**, which is proprietary. Put your copy at `web/vendor/live2dcubismcore.min.js`.
+2. **Models.** Characters and dialogue belong to their owners and are never committed here.
+
+Then start it:
+
 ```sh
-# Run standalone daemon
 python3 wall/mizu-l2d-wall.py
-
-# Or enable as systemd user unit (managed by shell)
-systemctl --user enable --now mizu-l2d-wall
 ```
 
-### 3. Command Line Control (CLI)
+## Control it
+
 ```sh
-# Inspect daemon status and memory telemetry
-python3 wall/mizu-l2d-ctl.py status
-
-# Switch character model
-python3 wall/mizu-l2d-ctl.py model gaoxiong_7
-
-# Adjust camera zoom and placement
-python3 wall/mizu-l2d-ctl.py camera zoom 1.2
+python3 wall/mizu-l2d-ctl.py status             # model, memory, paused or not
+python3 wall/mizu-l2d-ctl.py model gaoxiong_7   # change character
+python3 wall/mizu-l2d-ctl.py camera zoom 1.2    # move closer
+python3 wall/mizu-l2d-ctl.py pause              # and resume; --help lists the rest
 ```
 
----
+A systemd user unit is in [`systemd/`](systemd). The socket protocol and every setting are in the [specification](SPECIFICATION.md).
 
-## 📚 Technical Specifications
+## Status
 
-For full architectural blueprints, IPC socket command formats, interaction trigger specifications, and model cache management protocols, refer to:
+Beta, in daily use on one Arch Linux laptop with niri. Spine models are not supported. What is verified and what is not is tracked in [STATUS.md](STATUS.md).
 
-👉 **[Complete Developer Specification (`SPECIFICATION.md`)](SPECIFICATION.md)**
+## License
 
----
-
-## 📄 Licensing & Content Policy
-
-- **Code in this repo:** MIT — see [LICENSE](LICENSE).
-- **Vendored Web Bundles:** `pixi.js` and `pixi-live2d-display` are MIT (see `web/vendor/SOURCES.md`).
-- **Live2D Cubism Core:** Proprietary to Live2D Inc. Never committed.
-- **Character Content:** Models and dialogue are third-party IP (e.g. Manjuu/Yostar). Excluded from this repository for personal local use only.
+The code is [MIT](LICENSE). `pixi.js` and `pixi-live2d-display` are MIT too ([sources](web/vendor/SOURCES.md)). Cubism Core belongs to Live2D Inc., and character content to its publishers (for example Manjuu and Yostar). This is an unofficial fan project.
